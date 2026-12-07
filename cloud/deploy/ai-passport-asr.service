@@ -1,0 +1,22 @@
+[Unit]
+Description=AI Passport ASR worker
+After=network.target ai-passport-audio.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/ai-passport-audio/current
+ExecStart=/usr/bin/python3 -u /opt/ai-passport-audio/current/asr_worker.py --data /opt/ai-passport-audio/data --backend whisper --model-dir /opt/ai-passport-audio/models/faster-whisper-large-v3-turbo --interval 5
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ai-passport-audio/data
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

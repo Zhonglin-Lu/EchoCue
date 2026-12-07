@@ -1,0 +1,22 @@
+[Unit]
+Description=AI Passport audio test receiver
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/ai-passport-audio/current
+ExecStart=/usr/bin/python3 -u /opt/ai-passport-audio/current/receiver.py serve --bind 127.0.0.1 --port 18766 --output /opt/ai-passport-audio/data
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ai-passport-audio/data
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
