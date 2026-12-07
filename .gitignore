@@ -1,0 +1,22 @@
+# 构建产物
+build/
+*.elf
+*.map
+
+# 第三方组件缓存（约 172 MB，可按 dependencies.lock 重新解析）
+firmware/managed_components/
+
+# 密钥与凭据（严禁入库）
+secrets/
+*.key
+cloud/devices.json
+
+# 运行数据
+cloud/data/
+recordings/
+
+# 本地工具链与 Python 环境
+.toolchain/
+__pycache__/
+*.pyc
+.venv/

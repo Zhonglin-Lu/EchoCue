@@ -1,0 +1,3 @@
+config PASSPORT_AUDIO_PROBE
+    bool
+    default y
