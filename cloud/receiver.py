@@ -1,4 +1,76 @@
-"""Receive badge audio slices, export PCM WAV files and queue each session for ASR."""
+"""Receive badge audio slices, export PCM WAV files and queue each session for ASR.
+
+同时提供工牌侧的轮询与动作接口：设备是纯 HTTP 客户端，服务端没有推送能力，
+提醒、待确认任务与待点选的改期请求都要靠设备主动轮询取回。
+
+================== 受控测试期声明（务必先读） ==================
+当前处于受控测试期：
+  * 传输仍是明文 HTTP，HTTPS 尚未落实；
+  * 鉴权只有一把「全设备共享密钥」（请求头 X-Device-Key），逐设备认证尚未落实；
+  * 因此只允许用虚构音频做测试，**不得采集真实课堂或真实会议录音**。
+正式试用前必须先补上 HTTPS 与逐设备密钥。
+
+================== 1) 轮询：GET /v1/device/<device>/poll ==================
+请求头：X-Device-Key: <64 位十六进制，与服务端共享密钥一致>
+响应：200 application/json
+    {
+      "now": 1796000000,                  # 服务端当前时间，epoch 秒
+      "confirm": [                        # status 为 pending、等待用户确认的任务
+        {"task_id": "t_...", "content": "...", "due": "周三",
+         "due_at": "2026-12-09T09:00:00", "due_version": 1, "owner": "self"}
+      ],
+      "requests": [                       # state 为 needs_choice 的改期请求
+        {"request_id": "r_...", "kind": "reschedule", "referent": "初稿",
+         "new_due": "周五晚八点", "new_due_at": "2026-12-11T20:00:00",
+         "time_unrecognized": false,
+         "candidates": [{"task_id": "t_...", "content": "...", "due": "周三",
+                         "due_at": "...", "score": 0.82}]}
+      ],
+      "reminders": [                      # 到点且尚未提醒的任务
+        {"task_id": "t_...", "content": "...", "due": "...", "due_at": "...",
+         "due_version": 2, "fired_at": 1796000000}
+      ]
+    }
+due / due_at / owner / new_due_at / fired_at 允许为 null（时间解析不出绝对时间时 due_at 为 null）。
+
+提醒投递与「只响一次」：
+  * reminders 由 tasks.due_reminders 选出，**放进响应即视为已投递**：服务端在同一个
+    请求里就把提醒记录改写成 fired 并落盘（at-most-once），重复轮询不再返回同一条。
+  * 服务端只保证 at-most-once：已投递给设备的提醒无法撤回、也不会重发。设备离线、丢包
+    或响铃失败都会让这一条提醒永久丢失，所以设备轮询间隔不能太长。
+
+过期提醒约定（设备端必须实现）：
+  * 每条提醒都带 due_version；任务改期时 due_version 加一，基于旧 due 的提醒随之作废。
+  * 设备拿到提醒后必须先比对本地已知的 due_version：若本地记录的值更大（说明任务在此
+    期间又改过期），**直接丢弃这条提醒，不要响铃**。
+  * 响铃后调用 ack_reminder 上报，带上同一份 due_version。
+  * 响铃前建议再核对当前时间与 due_at 的差距，落后太多的提醒可以只记录不响铃。
+
+================== 2) 动作：POST /v1/device/<device>/action ==================
+请求头：X-Device-Key: <同上>；Content-Type: application/json；Content-Length: 1..4096
+请求体（JSON 对象，四种动作）：
+    {"action": "confirm",         "task_id": "t_...", "due_version": 1}
+    {"action": "choose",          "request_id": "r_...", "task_id": "t_..."}
+    {"action": "dismiss_request", "request_id": "r_..."}
+    {"action": "ack_reminder",    "task_id": "t_...", "due_version": 2}
+响应：200 application/json，含 action / state 以及该动作涉及的 id 与版本，例如
+    {"action": "confirm", "state": "confirmed", "task_id": "t_...", "due_version": 1}
+
+状态码：
+  200 成功。confirm 对已 confirmed 的任务、dismiss_request 对已放弃的请求按幂等成功处理。
+  400 请求体不是合法 JSON 对象、缺字段、字段类型非法（含 choose 的 task_id 不在候选列表里）。
+  403 X-Device-Key 缺失或不匹配。
+  404 任务或改期请求不存在。
+  409 状态冲突：confirm 的任务不是 pending、due_version 与服务端当前值不一致、
+      choose 的请求已不是 needs_choice、ack_reminder 没有对应的已投递提醒。
+  500 存储读写失败。
+出错时响应体为 {"error": "...", ...}，设备应记录后重新轮询。
+
+================== 3) 与上传链路的关系 ==================
+音频分片上传仍是 POST /v1/audio/<device>/<session>/slice/<n> 与
+POST /v1/audio/<device>/<session>/finish/<count>/<frames>，行为未变。
+任务数据落在 <output>/memories/<device>.json，由 cloud/store.py 管理。
+"""
 
 import argparse
 import json
@@ -20,7 +92,17 @@ MAX_SLICES = 180
 JOB_NAME = "job.json"
 PREFIX = re.compile(r"/v1/audio/([a-f0-9]{12})/([a-f0-9]{24})/"
                     r"(?:slice/(\d{1,3})|finish/(\d{1,3})/(\d{1,5}))")
+DEVICE_ROUTE = re.compile(r"/v1/device/([a-f0-9]{12})/(poll|action)")
 KEY = re.compile(r"[a-f0-9]{64}")
+ACTIONS = ("confirm", "choose", "dismiss_request", "ack_reminder")
+MAX_ACTION_BYTES = 4096
+
+
+def task_model():
+    """延迟导入任务模型与存储层：音频上传链路不依赖它们。"""
+    import store
+    import tasks
+    return store, tasks
 
 
 class AudioServer(ThreadingHTTPServer):
@@ -93,6 +175,170 @@ class AudioServer(ThreadingHTTPServer):
         pending.replace(job)
         print(f"QUEUED {job}", flush=True)
 
+    def poll(self, device):
+        """组装一次轮询响应：待确认任务、待点选的改期请求、到点提醒。
+
+        提醒由 tasks.due_reminders 选出并当场记为已提醒（at-most-once），这里只做字段转换。
+        """
+        _, tasks = task_model()
+        now = time.time()
+        with self.lock:
+            pending = tasks.list_tasks(self.output, device, ("pending",))
+            requests = tasks.list_requests(self.output, device, "needs_choice")
+            reminders = tasks.due_reminders(self.output, device, now=now)
+        return {
+            "now": int(now),
+            "confirm": [self.task_view(task) for task in pending],
+            "requests": [self.request_view(item) for item in requests],
+            "reminders": [self.reminder_view(task) for task in reminders],
+        }
+
+    def act(self, device, body):
+        """执行一个设备动作，返回 (状态码, 响应体)。"""
+        if not isinstance(body, dict):
+            return 400, {"error": "request body must be a JSON object"}
+        action = body.get("action")
+        if action not in ACTIONS:
+            return 400, {"error": "unsupported action", "action": action,
+                         "supported": list(ACTIONS)}
+        handlers = {"confirm": self._confirm, "choose": self._choose,
+                    "dismiss_request": self._dismiss_request, "ack_reminder": self._ack_reminder}
+        try:
+            with self.lock:
+                return handlers[action](device, body)
+        except ValueError as error:
+            return 400, {"error": str(error)}
+
+    @staticmethod
+    def task_view(task):
+        """待确认任务 → 设备契约字段。"""
+        return {"task_id": task["id"], "content": task.get("content"), "due": task.get("due"),
+                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
+                "owner": task.get("owner")}
+
+    @staticmethod
+    def reminder_view(task):
+        """到点提醒 → 设备契约字段；due_version 供设备丢弃过期提醒。"""
+        return {"task_id": task["id"], "content": task.get("content"), "due": task.get("due"),
+                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
+                "fired_at": (task.get("reminder") or {}).get("fired_at")}
+
+    @staticmethod
+    def request_view(request):
+        """待点选的改期请求 → 设备契约字段。"""
+        flag = request.get("time_unrecognized")
+        if flag is None:  # 存储里没有显式标记时，按新时间解析不出绝对时间推断
+            flag = not request.get("new_due_at")
+        return {"request_id": request["id"], "kind": request.get("kind"),
+                "referent": request.get("referent"), "new_due": request.get("new_due"),
+                "new_due_at": request.get("new_due_at"), "time_unrecognized": bool(flag),
+                "candidates": [{"task_id": item["task_id"], "content": item.get("content"),
+                                "due": item.get("due"), "due_at": item.get("due_at"),
+                                "score": item.get("score")}
+                               for item in request.get("candidates") or []]}
+
+    @staticmethod
+    def _text(body, name):
+        value = body.get(name)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{name} must be a non-empty string")
+        return value
+
+    @staticmethod
+    def _integer(body, name):
+        value = body.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{name} must be an integer")
+        return value
+
+    def _todo(self, device, task_id):
+        """按 id 取一条待办；不存在或不是待办都返回 None。"""
+        store, tasks = task_model()
+        memory = store.get(self.output, device, task_id)
+        return memory if memory and memory.get("type") == tasks.TASK_TYPE else None
+
+    def _confirm(self, device, body):
+        """confirm：把 pending 任务确认为 confirmed；重复提交按幂等成功处理。"""
+        store, _ = task_model()
+        task_id = self._text(body, "task_id")
+        version = self._integer(body, "due_version")
+        task = self._todo(device, task_id)
+        if task is None:
+            return 404, {"error": "unknown task", "task_id": task_id}
+        current = task.get("due_version")
+        if version != current:
+            return 409, {"error": "stale due_version", "task_id": task_id, "due_version": current}
+        status = task.get("status")
+        if status == "confirmed":
+            return 200, {"action": "confirm", "state": "already_confirmed",
+                         "task_id": task_id, "due_version": current}
+        if status != "pending":
+            return 409, {"error": f"task is {status}, not pending",
+                         "task_id": task_id, "due_version": current}
+        store.update_status(self.output, device, task_id, "confirmed")
+        return 200, {"action": "confirm", "state": "confirmed",
+                     "task_id": task_id, "due_version": current}
+
+    def _choose(self, device, body):
+        """choose：为改期请求选定候选任务，改期只落到被选中的那一条。"""
+        _, tasks = task_model()
+        request_id = self._text(body, "request_id")
+        task_id = self._text(body, "task_id")
+        request = next((item for item in tasks.list_requests(self.output, device)
+                        if item["id"] == request_id), None)
+        if request is None:
+            return 404, {"error": "unknown request", "request_id": request_id}
+        if request.get("state") != "needs_choice":
+            return 409, {"error": f"request is {request.get('state')}", "request_id": request_id}
+        if self._todo(device, task_id) is None:
+            return 404, {"error": "unknown task", "task_id": task_id}
+        if task_id not in {item["task_id"] for item in request.get("candidates") or []}:
+            return 400, {"error": "task is not a candidate",
+                         "request_id": request_id, "task_id": task_id}
+        outcome = tasks.resolve_choice(self.output, device, request_id, task_id)
+        task = outcome["task"]
+        return 200, {"action": "choose", "state": outcome["state"], "request_id": request_id,
+                     "task_id": task_id, "due": task.get("due"), "due_at": task.get("due_at"),
+                     "due_version": task.get("due_version")}
+
+    def _dismiss_request(self, device, body):
+        """dismiss_request：放弃一个改期请求，它不再出现在轮询里。"""
+        store, _ = task_model()
+        request_id = self._text(body, "request_id")
+        data = store.load(self.output, device)
+        for item in data.get("requests", []):
+            if item["id"] != request_id:
+                continue
+            state = item.get("state")
+            if state == "dismissed":
+                return 200, {"action": "dismiss_request", "state": "already_dismissed",
+                             "request_id": request_id}
+            if state != "needs_choice":
+                return 409, {"error": f"request is {state}", "request_id": request_id}
+            item["state"] = "dismissed"
+            store.save(self.output, device, data)
+            return 200, {"action": "dismiss_request", "state": "dismissed",
+                         "request_id": request_id}
+        return 404, {"error": "unknown request", "request_id": request_id}
+
+    def _ack_reminder(self, device, body):
+        """ack_reminder：设备已响铃确认；只接受与当前 due_version 对应的已投递提醒。"""
+        store, _ = task_model()
+        task_id = self._text(body, "task_id")
+        version = self._integer(body, "due_version")
+        task = self._todo(device, task_id)
+        if task is None:
+            return 404, {"error": "unknown task", "task_id": task_id}
+        reminder = task.get("reminder") or {}
+        if (version != task.get("due_version") or reminder.get("version") != version
+                or reminder.get("state") != "fired"):
+            return 409, {"error": "no delivered reminder for this due_version",
+                         "task_id": task_id, "due_version": task.get("due_version")}
+        reminder["acked_at"] = time.time()
+        store.update_fields(self.output, device, task_id, {"reminder": reminder})
+        return 200, {"action": "ack_reminder", "state": "acked", "task_id": task_id,
+                     "due_version": version, "acked_at": reminder["acked_at"]}
+
 
 class AudioHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -108,6 +354,53 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
         self.end_headers()
+
+    def reply_json(self, status, payload):
+        """回一个 JSON 响应；客户端中途断开时只关连接，不让异常冒到线程外。"""
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def authorized(self):
+        """共享密钥校验：受控测试期只有这一把全设备共享密钥，逐设备认证尚未落实。"""
+        key = self.headers.get("X-Device-Key", "")
+        if not KEY.fullmatch(key) or not compare_digest(key, self.server.key):
+            self.reply(403)
+            return False
+        return True
+
+    def read_json(self):
+        """读并解析动作请求体：限长 MAX_ACTION_BYTES，不接受 chunked。"""
+        length = (self.headers.get("Content-Length") or "").strip()
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ValueError("chunked body is not supported")
+        if not length.isdigit() or not 0 < int(length) <= MAX_ACTION_BYTES:
+            raise ValueError(f"Content-Length must be 1..{MAX_ACTION_BYTES}")
+        raw = self.rfile.read(int(length))
+        if len(raw) != int(length):
+            raise ValueError("truncated request body")
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError as error:
+            raise ValueError(f"invalid JSON body: {error}") from error
+
+    def handle_action(self, device):
+        try:
+            body = self.read_json()
+        except ValueError as error:
+            self.close_connection = True  # 请求体没读完整，直接断开，避免连接错位
+            return 400, {"error": str(error)}
+        try:
+            return self.server.act(device, body)
+        except OSError as error:
+            self.log_error("storage error: %s", error)
+            return 500, {"error": "storage error"}
 
     def read_slice(self):
         if (self.headers.get("Transfer-Encoding", "").lower() != "chunked"
@@ -132,10 +425,31 @@ class AudioHandler(BaseHTTPRequestHandler):
             body.extend(chunk)
         raise ValueError("slice timed out")
 
+    def do_GET(self):
+        if not self.authorized():
+            return
+        route = DEVICE_ROUTE.fullmatch(self.path)
+        if not route or route.group(2) != "poll":
+            self.reply(404)
+            return
+        try:
+            payload = self.server.poll(route.group(1))
+        except OSError as error:
+            self.log_error("storage error: %s", error)
+            self.reply_json(500, {"error": "storage error"})
+            return
+        self.reply_json(200, payload)
+
     def do_POST(self):
-        key = self.headers.get("X-Device-Key", "")
-        if not KEY.fullmatch(key) or not compare_digest(key, self.server.key):
-            self.reply(403)
+        if not self.authorized():
+            return
+        route = DEVICE_ROUTE.fullmatch(self.path)
+        if route:
+            if route.group(2) != "action":
+                self.reply(404)
+                return
+            status, payload = self.handle_action(route.group(1))
+            self.reply_json(status, payload)
             return
         match = PREFIX.fullmatch(self.path)
         if not match:

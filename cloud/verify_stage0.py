@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 
 CLOUD = Path(__file__).resolve().parent
@@ -26,6 +27,16 @@ NEGATIVE_TEXT = (
     "就成为中国人民和中华民族最伟大的梦想。"
 )
 EXPECTED_ITEMS = [("key_point", None), ("todo", "下周三"), ("commitment", "周五"), ("idea", None)]
+# 本次任务刻意不提交：改动留在工作区。范围外的改动只提示、不判定（并行任务可能在改别的文件）。
+EXPECTED_CHANGES = {
+    "cloud/extract.py",
+    "cloud/store.py",
+    "cloud/tasks.py",
+    "cloud/test_device_api.py",
+    "cloud/test_tasks.py",
+    "cloud/timeparse.py",
+    "cloud/verify_stage0.py",
+}
 CHILD_ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
 RESULTS = []
@@ -100,10 +111,25 @@ def check_repo():
            code == 0 and out.strip() == BASELINE_TAG,
            f"git tag 返回码 {code}，输出 {out.strip()!r}，错误 {err.strip()!r}")
 
+    code, out, err = git("status", "--porcelain", "-z")
+    entries = [entry for entry in out.split("\0") if entry]
+    paths = {entry[3:] for entry in entries}
+    stray = sorted(entry[3:] for entry in entries
+                   if entry[:2] == "??" and entry[3:] not in EXPECTED_CHANGES)
+    touched = sorted(path for path in paths - EXPECTED_CHANGES
+                     if not any(entry[3:] == path and entry[:2] == "??" for entry in entries))
+    if touched:
+        print(f"INFO 本任务范围外被修改的已跟踪文件（不计入判定）：{touched!r}", flush=True)
+    record("工作区没有预期外的新增文件",
+           code == 0 and not stray,
+           f"git status 返回码 {code}，预期外新增 {stray!r}，错误 {err.strip()!r}")
+
+    # 严格门禁：防漏提交，工作区必须完全干净（含未跟踪文件）。
     code, out, err = git("status", "--porcelain")
     record("工作区干净",
-           code == 0 and out.strip() == "",
-           f"git status --porcelain 返回码 {code}，输出 {out.strip()!r}")
+           code == 0 and not out.strip(),
+           f"git status 返回码 {code}，未提交改动 {out.strip().splitlines()!r}，"
+           f"错误 {err.strip()!r}")
 
     code, out, err = git("check-ignore", "firmware/managed_components")
     record("firmware/managed_components 被忽略",
@@ -236,6 +262,140 @@ def check_extract():
                f"返回码 {code}，extracted={extracted} added={added}，stderr={err.strip()!r}")
 
 
+def run_rules(text, session, now):
+    """在进程内跑规则后端抽取一句话，返回 {"items": [...], "intents": [...]}。"""
+    import extract
+
+    return extract.extract_rules({"device": DEVICE, "session": session, "text": text,
+                                  "segments": [{"start": 0.0, "end": 3.0, "text": text}]}, now=now)
+
+
+def check_tasks():
+    import store
+    import tasks
+    import timeparse
+
+    now = datetime(2026, 12, 8, 9, 0, 0)  # 周二上午 9 点
+    cases = [("周三", "2026-12-09T09:00:00"), ("下周三", "2026-12-16T09:00:00"),
+             ("周五晚八点", "2026-12-11T20:00:00"), ("明天上午十点", "2026-12-09T10:00:00"),
+             ("12月20号", "2026-12-20T09:00:00")]
+    actual = [timeparse.parse_time(text, now) for text, _ in cases]
+    record("中文时间解析成绝对时间（5 例）",
+           actual == [expected for _, expected in cases],
+           f"实际 {actual!r}，预期 {[expected for _, expected in cases]!r}")
+
+    with tempfile.TemporaryDirectory() as data:
+        added = store.append(data, DEVICE, run_rules("我周三交初稿", "a" * 24, now)["items"])
+        task = added[0] if added else {}
+        record("录音产生 1 条带稳定 ID 与绝对 due 的待办",
+               len(added) == 1 and task.get("id", "").startswith("t_")
+               and task.get("due") == "周三" and task.get("due_at") == "2026-12-09T09:00:00"
+               and task.get("due_version") == 1,
+               f"新增 {len(added)} 条，条目 {task!r}")
+
+        again = store.append(data, DEVICE, run_rules("我周三交初稿", "b" * 24, now)["items"])
+        record("同一句重复录音不新增任务",
+               again == [] and len(tasks.list_tasks(data, DEVICE)) == 1,
+               f"再次新增 {len(again)} 条，现有 {len(tasks.list_tasks(data, DEVICE))} 条")
+
+        intents = run_rules("初稿改到周五晚八点", "c" * 24, now)["intents"]
+        outcome = tasks.handle_intent(data, DEVICE, intents[0]) if intents else {}
+        current = tasks.list_tasks(data, DEVICE)
+        record("改期后仍只有 1 条待办、ID 不变、due 已更新",
+               outcome.get("state") == "applied" and len(current) == 1
+               and current[0]["id"] == task.get("id") and current[0]["due"] == "周五晚八点"
+               and current[0]["due_at"] == "2026-12-11T20:00:00" and current[0]["due_version"] == 2,
+               f"状态 {outcome.get('state')!r}，现有任务 {current!r}")
+
+        record("基于旧 due 的提醒已失效（旧时间点不投递）",
+               tasks.due_reminders(data, DEVICE, now=datetime(2026, 12, 9, 9, 0)) == []
+               and tasks.due_reminders(data, DEVICE, now=datetime(2026, 12, 10, 9, 0)) == [],
+               "旧时间点仍被投递")
+
+        first = tasks.due_reminders(data, DEVICE, now=datetime(2026, 12, 11, 20, 0))
+        second = tasks.due_reminders(data, DEVICE, now=datetime(2026, 12, 11, 20, 0))
+        record("新 due 到点只投递一次",
+               [item["id"] for item in first] == [task.get("id")] and second == [],
+               f"首次 {[item['id'] for item in first]!r}，再次 {[item['id'] for item in second]!r}")
+
+        edited = store.update_fields(data, DEVICE, task["id"], {"content": "我周三交初稿（终版）"})
+        record("稳定 ID 不随内容修改变化",
+               edited is not None and edited["id"] == task["id"]
+               and store.get(data, DEVICE, task["id"])["content"] == "我周三交初稿（终版）",
+               f"返回值 {edited!r}")
+
+        owners = [item["owner"] for item in run_rules("这个交给李明", "d" * 24, now)["items"]]
+        record("指派句的 owner 为具体人名",
+               owners == ["李明"],
+               f"实际 owner {owners!r}")
+
+    with tempfile.TemporaryDirectory() as data:
+        store.append(data, DEVICE, run_rules("我周三交初稿", "e" * 24, now)["items"])
+        store.append(data, DEVICE, run_rules("我周五交初稿", "f" * 24, now)["items"])
+        intents = run_rules("初稿改到下周一", "g" * 24, now)["intents"]
+        outcome = tasks.handle_intent(data, DEVICE, intents[0]) if intents else {}
+        request = outcome.get("request") or {}
+        record("匹配不清进入待点选并带候选（任务未被改）",
+               outcome.get("state") == "needs_choice" and len(request.get("candidates", [])) == 2
+               and [item["due"] for item in tasks.list_tasks(data, DEVICE)] == ["周三", "周五"],
+               f"状态 {outcome.get('state')!r}，候选 {request.get('candidates')!r}")
+
+        candidates = request.get("candidates") or []
+        resolved = (tasks.resolve_choice(data, DEVICE, request["id"], candidates[0]["task_id"])
+                    if candidates else {})
+        record("三键点选后改期落到被选中的任务",
+               resolved.get("state") == "applied" and resolved["task"]["due"] == "下周一"
+               and resolved["task"]["due_version"] == 2
+               and tasks.list_requests(data, DEVICE, "needs_choice") == [],
+               f"点选结果 {resolved!r}")
+
+    with tempfile.TemporaryDirectory() as data:
+        added = store.append(data, DEVICE, run_rules("我周三交初稿", "h" * 24, now)["items"])
+        task = added[0] if added else {}
+        store.update_status(data, DEVICE, task.get("id"), "done")
+        again = store.append(data, DEVICE, run_rules("我周三交初稿", "i" * 24, now)["items"])
+        record("已完成任务不参与判重（同一句能新建任务）",
+               len(again) == 1 and again[0]["id"] != task.get("id")
+               and len(store.load(data, DEVICE)["memories"]) == 2,
+               f"再次新增 {len(again)} 条，条目 {again!r}")
+
+    with tempfile.TemporaryDirectory() as data:
+        added = store.append(data, DEVICE, run_rules("我周三交初稿", "j" * 24, now)["items"])
+        task = added[0] if added else {}
+        intents = run_rules("初稿改到2月30日", "k" * 24, now)["intents"]
+        outcome = tasks.handle_intent(data, DEVICE, intents[0]) if intents else {}
+        request = outcome.get("request") or {}
+        current = store.get(data, DEVICE, task.get("id")) or {}
+        record("新时间无法解析时不自动改期并标记 time_unrecognized",
+               outcome.get("state") == "needs_choice" and request.get("time_unrecognized") is True
+               and [item["task_id"] for item in request.get("candidates", [])] == [task.get("id")]
+               and current.get("due") == "周三" and current.get("due_at") == "2026-12-09T09:00:00"
+               and current.get("due_version") == 1
+               and (current.get("reminder") or {}).get("state") == "armed",
+               f"状态 {outcome.get('state')!r}，请求 {request!r}，任务 {current!r}")
+
+
+def check_task_tests():
+    code, out, err = run([sys.executable, "-m", "unittest", "test_tasks"], CLOUD)
+    text = out + err
+    ran = re.search(r"Ran (\d+) tests", text)
+    record("任务模型 unittest 通过",
+           code == 0 and ran and re.search(r"^OK\s*$", text, re.M),
+           f"返回码 {code}，实际运行 {ran.group(1) if ran else '未知'} 项，"
+           f"输出尾部 {text.strip().splitlines()[-3:]!r}")
+
+
+def check_device_api_tests():
+    code, out, err = run([sys.executable, "-m", "unittest", "test_device_api"], CLOUD)
+    text = out + err
+    ran = re.search(r"Ran (\d+) tests", text)
+    ok = code == 0 and ran and ran.group(1) == "13" and re.search(r"^OK\s*$", text, re.M)
+    record("设备接口 unittest 13 项通过",
+           ok,
+           f"返回码 {code}，实际运行 {ran.group(1) if ran else '未知'} 项，"
+           f"输出尾部 {text.strip().splitlines()[-3:]!r}")
+
+
 def main():
     print(f"阶段 0 回归验收：仓库 {REPO}", flush=True)
     if str(CLOUD) not in sys.path:
@@ -244,6 +404,9 @@ def main():
     check_receiver()
     check_worker()
     check_extract()
+    check_tasks()
+    check_task_tests()
+    check_device_api_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     failed = len(RESULTS) - passed

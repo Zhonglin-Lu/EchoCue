@@ -91,7 +91,7 @@ def transcribe_whisper(wav, model_dir=None, model_size="large-v3-turbo", device=
         "duration": info.duration,
         "model": f"faster-whisper {model_size}",
         "engine_version": importlib.metadata.version("faster-whisper"),
-        "device": device,
+        "asr_device": device,
         "compute_type": compute_type,
         "settings": settings,
     }

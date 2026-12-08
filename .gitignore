@@ -20,3 +20,6 @@ recordings/
 __pycache__/
 *.pyc
 .venv/
+
+# 本地模型权重（约 1.6 GB，可按 docs 重新下载）
+.models/
