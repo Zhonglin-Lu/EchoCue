@@ -56,3 +56,7 @@ extern probe_session_t probe_session;
 extern char probe_device[13];
 void probe_fail(probe_error_t error);
 void probe_upload_task(void *arg);
+
+// 供轮询 / 响铃任务读取，不暴露内部静态量。
+bool probe_wifi_ok(void);
+bool probe_recording(void);

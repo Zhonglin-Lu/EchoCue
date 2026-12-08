@@ -1,4 +1,5 @@
 #include "probe.h"
+#include "remind.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -20,12 +21,17 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "lvgl.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+
+// 中文子集字库（lv_font_conv 生成，见 main/font_cn_*.c）。14 / 20 两档。
+LV_FONT_DECLARE(font_cn_14);
+LV_FONT_DECLARE(font_cn_20);
 
 static const char *TAG = "audio_probe";
 static const char *const errors[] = {
@@ -64,6 +70,21 @@ static int show_mv = -1;
 static bool screen_on = true;
 static int64_t wake_until_us;
 static int64_t start_us;
+
+// ---- 待办 / 提醒页面状态 ----
+typedef enum { PAGE_STATUS, PAGE_CONFIRM, PAGE_REQUEST, PAGE_REMINDER } page_t;
+static unsigned confirm_index;
+static unsigned request_index;
+static unsigned candidate_index;
+
+// ---- 提示音 ----
+static SemaphoreHandle_t audio_mutex;   // 串行化 capture 与响铃对 codec 的使用
+static TaskHandle_t chime_task_handle;
+static atomic_bool chime_busy;
+static atomic_bool chime_stop;
+
+bool probe_wifi_ok(void) { return atomic_load(&wifi_ready); }
+bool probe_recording(void) { return active; }
 
 void probe_fail(probe_error_t error) {
     unsigned expected = PROBE_OK;
@@ -174,9 +195,89 @@ static void capture_task(void *arg) {
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        // 与提示音互斥：bsp_audio 要求格式/休眠/唤醒与 PCM 读写串行。
+        if (audio_mutex) xSemaphoreTake(audio_mutex, portMAX_DELAY);
         capture_session();
         if (bsp_audio_sleep() != ESP_OK) probe_fail(PROBE_CODEC);
+        if (audio_mutex) xSemaphoreGive(audio_mutex);
         atomic_store(&probe_session.capture_done, true);
+    }
+}
+
+// ---- 提示音：代码生成的 1 kHz / 1.25 kHz 双音，不引入音频文件 ----
+
+enum {
+    CHIME_TONE_SAMPLES = 1920,  // 120 ms @ 16 kHz
+    CHIME_GAP_SAMPLES = 1280,   // 80 ms
+    CHIME_TOTAL_SAMPLES = CHIME_TONE_SAMPLES * 2 + CHIME_GAP_SAMPLES,
+    CHIME_CHUNK_SAMPLES = 320,  // 20 ms：检查停止标志的粒度
+    CHIME_RAMP_SAMPLES = 80,    // 5 ms 淡入淡出，避免爆音
+};
+
+static int16_t chime_sample(unsigned n) {
+    unsigned seg;
+    unsigned freq;
+    if (n < CHIME_TONE_SAMPLES) {
+        seg = n;
+        freq = 1000;
+    } else if (n < CHIME_TONE_SAMPLES + CHIME_GAP_SAMPLES) {
+        return 0;
+    } else {
+        seg = n - CHIME_TONE_SAMPLES - CHIME_GAP_SAMPLES;
+        freq = 1250;
+    }
+    unsigned envelope = 1000;
+    if (seg < CHIME_RAMP_SAMPLES) {
+        envelope = seg * 1000 / CHIME_RAMP_SAMPLES;
+    } else if (seg > CHIME_TONE_SAMPLES - CHIME_RAMP_SAMPLES) {
+        envelope = (CHIME_TONE_SAMPLES - seg) * 1000 / CHIME_RAMP_SAMPLES;
+    }
+    double phase = 2.0 * 3.14159265358979 * (double)freq * (double)seg / (double)SAMPLE_RATE;
+    return (int16_t)(sin(phase) * 11469.0 * (double)envelope / 1000.0);
+}
+
+static void play_chime(void) {
+    esp_err_t err = bsp_audio_init();
+    if (err == ESP_OK) err = bsp_audio_wake();
+    if (err == ESP_OK) err = bsp_audio_set_format(SAMPLE_RATE, 16, 1);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "CHIME_CODEC %s", esp_err_to_name(err));
+        bsp_audio_sleep();
+        return;
+    }
+    bsp_audio_set_volume(70);
+    static int16_t chunk[CHIME_CHUNK_SAMPLES];
+    unsigned played = 0;
+    for (unsigned n = 0; n < CHIME_TOTAL_SAMPLES && !atomic_load(&chime_stop);
+         n += CHIME_CHUNK_SAMPLES) {
+        unsigned count = CHIME_TOTAL_SAMPLES - n;
+        if (count > CHIME_CHUNK_SAMPLES) count = CHIME_CHUNK_SAMPLES;
+        for (unsigned i = 0; i < count; ++i) chunk[i] = chime_sample(n + i);
+        if (bsp_audio_write(chunk, count * sizeof(int16_t)) != ESP_OK) {
+            ESP_LOGE(TAG, "CHIME_WRITE_FAIL at=%u", n);
+            break;
+        }
+        played += count;
+    }
+    ESP_LOGI(TAG, "CHIME_DONE samples=%u stopped=%u heap=%u", played,
+             (unsigned)atomic_load(&chime_stop), (unsigned)esp_get_free_heap_size());
+    bsp_audio_sleep();
+}
+
+static void chime_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        // 录音中绝不响铃。提醒是 at-most-once，所以这里等录音结束而不是丢弃。
+        while (probe_recording()) vTaskDelay(pdMS_TO_TICKS(200));
+        if (audio_mutex) xSemaphoreTake(audio_mutex, portMAX_DELAY);
+        play_chime();
+        if (audio_mutex) xSemaphoreGive(audio_mutex);
+        atomic_store(&chime_busy, false);
+        remind_lock();
+        int index = remind_store()->ringing;
+        remind_unlock();
+        remind_ring_done(index);
     }
 }
 
@@ -201,6 +302,8 @@ static void begin_session(unsigned seconds) {
         ESP_LOGW(TAG, "Start blocked: Wi-Fi is not ready");
         return;
     }
+    // 正在响的提示音立刻让路，录音优先。
+    atomic_store(&chime_stop, true);
     uint32_t random[3];
     esp_fill_random(random, sizeof(random));
     snprintf(probe_session.id, sizeof(probe_session.id), "%08lx%08lx%08lx",
@@ -255,16 +358,116 @@ static void toggle_recording(void) {
     else begin_session(MAX_SECONDS);
 }
 
+// ---- 页面优先级与按键语义 ----
+
+static page_t page_of(const todo_store_t *s) {
+    if (active) return PAGE_STATUS;            // 录音中保持原界面，不退化
+    if (s->ringing >= 0) return PAGE_REMINDER;
+    if (s->request_count) return PAGE_REQUEST;
+    if (s->confirm_count) return PAGE_CONFIRM;
+    return PAGE_STATUS;
+}
+
+// request 的可选条目 = candidates[0..n-1] + 下标 n 的"放弃"项。
+static void clamp_selection(const todo_store_t *s) {
+    if (confirm_index >= s->confirm_count) confirm_index = 0;
+    if (request_index >= s->request_count) request_index = 0;
+    if (!s->request_count) {
+        candidate_index = 0;
+        return;
+    }
+    const todo_request_t *r = &s->request[request_index];
+    unsigned last = r->candidate_count;
+    if (candidate_index > last) candidate_index = last;
+    if (r->time_unrecognized) candidate_index = last;  // 时间没听清：只能落在"放弃"
+}
+
+static void page_move(int delta) {
+    if (!remind_trylock(50)) return;  // 主循环里不做无界等待
+    const todo_store_t *s = remind_store();
+    clamp_selection(s);
+    page_t page = page_of(s);
+    if (page == PAGE_REQUEST) {
+        const todo_request_t *r = &s->request[request_index];
+        unsigned last = r->candidate_count;
+        if (delta < 0) {
+            if (!r->time_unrecognized && candidate_index > 0) {
+                candidate_index--;
+            } else if (request_index > 0) {
+                request_index--;
+                candidate_index = 0xFFFF;  // 落到上一条的"放弃"项，由 clamp 修正
+            }
+        } else {
+            if (!r->time_unrecognized && candidate_index < last) {
+                candidate_index++;
+            } else if (request_index + 1 < s->request_count) {
+                request_index++;
+                candidate_index = 0;
+            }
+        }
+    } else if (page == PAGE_CONFIRM && s->confirm_count) {
+        confirm_index = delta < 0 ? (confirm_index + s->confirm_count - 1) % s->confirm_count
+                                  : (confirm_index + 1) % s->confirm_count;
+    }
+    clamp_selection(s);
+    remind_unlock();
+}
+
+static void page_confirm(void) {
+    char request_id[TODO_ID_LEN] = {0};
+    char task_id[TODO_ID_LEN] = {0};
+    int version = 0;
+    bool dismiss = false;
+    if (!remind_trylock(50)) return;  // 主循环里不做无界等待
+    const todo_store_t *s = remind_store();
+    clamp_selection(s);
+    page_t page = page_of(s);
+    if (page == PAGE_REQUEST) {
+        const todo_request_t *r = &s->request[request_index];
+        snprintf(request_id, sizeof(request_id), "%s", r->request_id);
+        if (r->time_unrecognized || candidate_index >= r->candidate_count) dismiss = true;
+        else snprintf(task_id, sizeof(task_id), "%s", r->candidates[candidate_index].task_id);
+    } else if (page == PAGE_CONFIRM) {
+        const todo_confirm_t *c = &s->confirm[confirm_index];
+        snprintf(task_id, sizeof(task_id), "%s", c->task_id);
+        version = c->due_version;
+    }
+    remind_unlock();
+
+    if (page == PAGE_REQUEST) {
+        if (dismiss) {
+            ESP_LOGI(TAG, "UI_DISMISS request=%s", request_id);
+            remind_send_dismiss(request_id);
+        } else {
+            ESP_LOGI(TAG, "UI_CHOOSE request=%s task=%s", request_id, task_id);
+            remind_send_choose(request_id, task_id);
+        }
+    } else if (page == PAGE_CONFIRM) {
+        ESP_LOGI(TAG, "UI_CONFIRM task=%s due_version=%d", task_id, version);
+        remind_send_confirm(task_id, version);
+    }
+}
+
 static void poll_buttons(void) {
     static int64_t pressed_at;
     button_event_t input;
     while (xQueueReceive(buttons, &input, 0) == pdTRUE) {
         wake_screen();
-        if (input.button != BSP_BTN_OK) continue;
-        if (input.kind == BSP_BTN_PRESS) {
-            pressed_at = input.at_us;
-        } else {
+        bool ok_press = input.button == BSP_BTN_OK && input.kind == BSP_BTN_PRESS;
+        bool ok_release = input.button == BSP_BTN_OK && input.kind == BSP_BTN_RELEASE;
+        if (ok_press) pressed_at = input.at_us;
+        // 提醒页：任意按下立刻停铃。pressed_at 已记下，长按 OK 仍按原逻辑开/停录。
+        if (input.kind == BSP_BTN_PRESS && atomic_load(&chime_busy)) {
+            atomic_store(&chime_stop, true);
+            continue;
+        }
+        if (input.button != BSP_BTN_OK) {
+            if (input.kind == BSP_BTN_PRESS) page_move(input.button == BSP_BTN_UP ? -1 : 1);
+            continue;
+        }
+        if (ok_release) {
             if (pressed_at && input.at_us - pressed_at >= 1000000) toggle_recording();
+            else if (pressed_at) page_confirm();  // 短按 OK：确认 / 选定
             pressed_at = 0;
         }
     }
@@ -289,12 +492,106 @@ static void init_ui(void) {
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x101B24), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-    header = label_at(screen, 34, &lv_font_montserrat_14, 0xB2C9D9);
-    headline = label_at(screen, 100, &lv_font_montserrat_20, 0xF0F6FA);
-    details = label_at(screen, 153, &lv_font_montserrat_14, 0xE1EDF2);
-    hint = label_at(screen, 243, &lv_font_montserrat_14, 0xB2C9D9);
+    header = label_at(screen, 34, &font_cn_14, 0xB2C9D9);
+    headline = label_at(screen, 100, &font_cn_20, 0xF0F6FA);
+    details = label_at(screen, 153, &font_cn_14, 0xE1EDF2);
+    hint = label_at(screen, 243, &font_cn_14, 0xB2C9D9);
     bsp_lvgl_unlock();
     bsp_display_backlight(60);
+}
+
+// 按 UTF-8 字符边界截断，超出部分用 "…" 代替，避免出现半个汉字。
+static void clip_utf8(char *dst, size_t cap, const char *src, size_t budget) {
+    if (strlen(src) <= budget) {
+        snprintf(dst, cap, "%s", src);
+        return;
+    }
+    size_t cut = budget;
+    while (cut > 0 && ((unsigned char)src[cut] & 0xC0) == 0x80) --cut;
+    if (cut + 4 > cap) cut = cap > 4 ? cap - 4 : 0;
+    memcpy(dst, src, cut);
+    dst[cut] = '\0';
+    strncat(dst, "\xE2\x80\xA6", cap - cut - 1);
+}
+
+// 原来的录音状态页，逻辑与文案完全保持不变。
+static void render_status(bool ready, unsigned error, unsigned seconds, unsigned slices) {
+    lv_label_set_text(headline, active ? (atomic_load(&probe_session.stop) ||
+                       atomic_load(&probe_session.capture_done) ? "FINISHING" : "RECORDING") :
+                       have_result ? (error == PROBE_OK ? "SAVED" : "RECORDING FAILED") :
+                       ready ? "READY" : "WAITING FOR WI-FI");
+    lv_label_set_text_fmt(details, "%02u:%02u    %u slices\n\nPGA %u dB    ALC %s",
+                          seconds / 60, seconds % 60, slices, gain_db, alc_enabled ? "ON" : "OFF");
+    lv_label_set_text(hint, active ? "Hold OK to stop" : !wifi_started ? "Set up Wi-Fi over USB" :
+                      have_result && error ? errors[error] : "Hold OK to record");
+    lv_obj_set_style_text_color(headline, lv_color_hex(
+        error ? 0xFF998B : active ? 0xFFBB8C : 0xF0F6FA), 0);
+}
+
+static void render_confirm(const todo_store_t *s) {
+    const todo_confirm_t *c = &s->confirm[confirm_index];
+    char content[TODO_TEXT_LEN], due[TODO_DUE_LEN];
+    clip_utf8(content, sizeof(content), c->content, 84);
+    clip_utf8(due, sizeof(due), c->due, 30);
+    lv_label_set_text_fmt(headline, "待确认 %u/%u", confirm_index + 1, s->confirm_count);
+    lv_label_set_text_fmt(details, "%s\n截止 %s", content, due[0] ? due : "未定");
+    lv_label_set_text(hint, "OK 确认    ↑↓ 换一条");
+    lv_obj_set_style_text_color(headline, lv_color_hex(0xF0F6FA), 0);
+}
+
+static void render_reminder(const todo_store_t *s) {
+    char content[TODO_TEXT_LEN] = "";
+    char due[TODO_DUE_LEN] = "";
+    if (s->ringing >= 0 && (unsigned)s->ringing < s->reminder_count) {
+        const todo_reminder_t *r = &s->reminder[s->ringing];
+        clip_utf8(content, sizeof(content), r->content, 84);
+        clip_utf8(due, sizeof(due), r->due, 30);
+    }
+    lv_label_set_text(headline, "提醒");
+    lv_label_set_text_fmt(details, "%s\n截止 %s", content, due[0] ? due : "未定");
+    lv_label_set_text(hint, "按任意键停止");
+    lv_obj_set_style_text_color(headline, lv_color_hex(0xFFBB8C), 0);
+}
+
+static void render_request(const todo_store_t *s) {
+    const todo_request_t *r = &s->request[request_index];
+    char text[512];
+    char referent[40], new_due[40];
+    clip_utf8(referent, sizeof(referent), r->referent, 18);
+    clip_utf8(new_due, sizeof(new_due), r->new_due, 18);
+    int used = snprintf(text, sizeof(text), "%s 改到 %s", referent, new_due[0] ? new_due : "未定");
+    if (used < 0) used = 0;
+    if (used >= (int)sizeof(text)) used = (int)sizeof(text) - 1;
+
+    unsigned entries = r->candidate_count + 1;  // 末尾多一项"放弃"
+    unsigned window = r->time_unrecognized ? 3 : 4;
+    if (window > entries) window = entries;
+    unsigned start = 0;
+    if (candidate_index >= window) start = candidate_index - window + 1;
+    if (start + window > entries) start = entries - window;
+
+    if (r->time_unrecognized) {
+        used += snprintf(text + used, sizeof(text) - used, "\n时间没听清，不能点选");
+        if (used >= (int)sizeof(text)) used = (int)sizeof(text) - 1;
+    }
+    for (unsigned i = start; i < start + window; ++i) {
+        const char *mark = i == candidate_index ? ">" : " ";
+        if (i < r->candidate_count) {
+            char content[32], due[32];
+            clip_utf8(content, sizeof(content), r->candidates[i].content, 18);
+            clip_utf8(due, sizeof(due), r->candidates[i].due, 12);
+            used += snprintf(text + used, sizeof(text) - used, "\n%s%u.%s %s", mark, i + 1,
+                             content, due);
+        } else {
+            used += snprintf(text + used, sizeof(text) - used, "\n%s放弃这条", mark);
+        }
+        if (used >= (int)sizeof(text)) used = (int)sizeof(text) - 1;
+    }
+    lv_label_set_text_fmt(headline, "改期点选 %u/%u", request_index + 1, s->request_count);
+    lv_label_set_text(details, text);
+    lv_label_set_text(hint, r->time_unrecognized ? "时间没听清，只能放弃\nOK 放弃这条"
+                                                 : "OK 选定    ↑↓ 移动");
+    lv_obj_set_style_text_color(headline, lv_color_hex(0x9CC8FF), 0);
 }
 
 static void update_ui(void) {
@@ -306,16 +603,22 @@ static void update_ui(void) {
     char power[12] = "--";
     if (show_battery >= 0) snprintf(power, sizeof(power), "%d%%", show_battery);
     lv_label_set_text_fmt(header, "Wi-Fi %s     BAT %s", ready ? "ON" : "OFF", power);
-    lv_label_set_text(headline, active ? (atomic_load(&probe_session.stop) ||
-                       atomic_load(&probe_session.capture_done) ? "FINISHING" : "RECORDING") :
-                       have_result ? (error == PROBE_OK ? "SAVED" : "RECORDING FAILED") :
-                       ready ? "READY" : "WAITING FOR WI-FI");
-    lv_label_set_text_fmt(details, "%02u:%02u    %u slices\n\nPGA %u dB    ALC %s",
-                          seconds / 60, seconds % 60, slices, gain_db, alc_enabled ? "ON" : "OFF");
-    lv_label_set_text(hint, active ? "Hold OK to stop" : !wifi_started ? "Set up Wi-Fi over USB" :
-                      have_result && error ? errors[error] : "Hold OK to record");
-    lv_obj_set_style_text_color(headline, lv_color_hex(
-        error ? 0xFF998B : active ? 0xFFBB8C : 0xF0F6FA), 0);
+
+    // 轮询任务只在解析 JSON 的几毫秒内持锁；这里有界等待，拿不到就本轮不刷新待办页。
+    if (!remind_trylock(30)) {
+        render_status(ready, error, seconds, slices);
+        bsp_lvgl_unlock();
+        return;
+    }
+    const todo_store_t *s = remind_store();
+    clamp_selection(s);
+    page_t page = page_of(s);
+    if (page == PAGE_REMINDER) render_reminder(s);
+    else if (page == PAGE_REQUEST) render_request(s);
+    else if (page == PAGE_CONFIRM) render_confirm(s);
+    else render_status(ready, error, seconds, slices);
+    remind_unlock();
+
     bsp_lvgl_unlock();
 }
 
@@ -369,6 +672,19 @@ static void command(const char *line) {
         serial_status("STATUS");
     } else if (!strcmp(line, "stop")) {
         if (active) atomic_store(&probe_session.stop, true);
+    } else if (!strcmp(line, "poll")) {
+        remind_request_poll();
+    } else if (!strcmp(line, "pollstatus")) {
+        remind_log_counts();
+        if (remind_trylock(50)) {
+            const todo_store_t *s = remind_store();
+            clamp_selection(s);
+            ESP_LOGI(TAG, "POLLSTATUS_UI page=%d confirm_idx=%u request_idx=%u candidate_idx=%u "
+                     "chime_busy=%u heap=%u", (int)page_of(s), confirm_index, request_index,
+                     candidate_index, (unsigned)atomic_load(&chime_busy),
+                     (unsigned)esp_get_free_heap_size());
+            remind_unlock();
+        }
     } else if (sscanf(line, "record %u%c", &seconds, &extra) == 1 &&
                seconds && seconds <= MAX_SECONDS) {
         begin_session(seconds);
@@ -392,7 +708,8 @@ static void command(const char *line) {
             ESP_LOGE(TAG, "SETUP_ERROR");
         }
     } else {
-        ESP_LOGW(TAG, "Commands: status | record 1..1800 | stop | gain 0..42 (step 6) 0/1 | setup");
+        ESP_LOGW(TAG, "Commands: status | record 1..1800 | stop | gain 0..42 (step 6) 0/1 | setup | "
+                 "poll | pollstatus");
     }
 }
 
@@ -444,14 +761,17 @@ void app_main(void) {
     init_ui();
     wake_screen();
 
+    audio_mutex = xSemaphoreCreateMutex();
     buttons = xQueueCreate(8, sizeof(button_event_t));
     probe_session.frames = xQueueCreate(BUFFER_FRAMES, sizeof(audio_frame_t));
-    if (!buttons || !probe_session.frames ||
+    if (!audio_mutex || !buttons || !probe_session.frames ||
         xTaskCreate(capture_task, "audio_capture", 4608, NULL, 8, &capture_task_handle) != pdPASS ||
-        xTaskCreate(probe_upload_task, "audio_upload", 6144, NULL, 6, &upload_task_handle) != pdPASS) {
+        xTaskCreate(probe_upload_task, "audio_upload", 6144, NULL, 6, &upload_task_handle) != pdPASS ||
+        xTaskCreate(chime_task, "todo_chime", 3072, NULL, 7, &chime_task_handle) != pdPASS) {
         ESP_LOGE(TAG, "Insufficient memory for capture pipeline");
         return;
     }
+    remind_init();
     esp_err_t button_error = bsp_button_init(on_button, NULL);
     if (button_error != ESP_OK) ESP_LOGE(TAG, "buttons: %s", esp_err_to_name(button_error));
     ESP_LOGI(TAG, "AUDIO_PROBE_READY device=%s configured=%d", probe_device, wifi_started);
@@ -461,6 +781,12 @@ void app_main(void) {
     for (;;) {
         poll_serial();
         poll_buttons();
+        // 录音中不响铃；有待响铃的提醒时交给 chime 任务，主循环只发通知。
+        if (!active && !atomic_load(&chime_busy) && remind_next_ring() >= 0) {
+            atomic_store(&chime_stop, false);
+            atomic_store(&chime_busy, true);
+            xTaskNotifyGive(chime_task_handle);
+        }
         int64_t now = esp_timer_get_time();
         sample_heap();
         if (active && atomic_load(&probe_session.capture_done) &&

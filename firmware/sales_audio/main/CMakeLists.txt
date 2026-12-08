@@ -1,3 +1,3 @@
-idf_component_register(SRCS "probe.c" "upload.c"
+idf_component_register(SRCS "probe.c" "upload.c" "remind.c" "font_cn_14.c" "font_cn_20.c"
     REQUIRES bsp esp_driver_usb_serial_jtag esp_event esp_http_client esp_hw_support
-             esp_netif esp_timer esp_wifi lwip nvs_flash)
+             esp_netif esp_timer esp_wifi json lwip nvs_flash)
