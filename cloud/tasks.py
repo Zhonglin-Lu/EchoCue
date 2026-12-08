@@ -79,10 +79,15 @@ def match(referent, new_due_at, candidates):
     return {"state": "needs_choice", "task": None, "candidates": listed}
 
 
+def _todos_in(data, statuses=ACTIVE_STATUSES):
+    """从已载入的设备数据里挑出指定状态的待办（默认只取未完成的）。"""
+    return [memory for memory in data["memories"]
+            if memory.get("type") == TASK_TYPE and memory.get("status") in statuses]
+
+
 def list_tasks(root, device, statuses=ACTIVE_STATUSES):
     """未完成的待办（默认只取 pending / confirmed）。"""
-    return [memory for memory in store.load(root, device)["memories"]
-            if memory.get("type") == TASK_TYPE and memory.get("status") in statuses]
+    return _todos_in(store.load(root, device), statuses)
 
 
 def apply_reschedule(root, device, task_id, new_due, new_due_at):
@@ -159,14 +164,45 @@ def handle_intent(root, device, intent):
             "request": _add_request(root, device, intent, outcome, "needs_choice")}
 
 
+def _live_candidates(request, active):
+    """按当前未完成任务重算一条请求的候选列表：打分与排序规则不变，只换数据源。"""
+    return match(request.get("referent"), request.get("new_due_at"), active)["candidates"]
+
+
+def _with_live_candidates(request, active):
+    """给待点选请求换上一份按当前任务重算的候选列表（派生数据，不落盘）。
+
+    请求落盘时带的 candidates 只是创建那一刻的快照：之后任务可能已完成、被放弃、
+    新建或改期，快照就过期了。候选因此改为派生数据，每次读取都按当前未完成任务重算，
+    工牌上才不会列出已经做完的任务。
+    非待点选（applied / dismissed）的请求保持原样：那是已经落定的记录，不再改写。
+    """
+    if request.get("state") != "needs_choice":
+        return request
+    live = dict(request)
+    live["candidates"] = _live_candidates(request, active)
+    return live
+
+
 def list_requests(root, device, state=None):
-    """改期请求列表；state 为空时全部返回。"""
-    requests = store.load(root, device).get("requests", [])
-    return [item for item in requests if state is None or item.get("state") == state]
+    """改期请求列表；state 为空时全部返回。
+
+    待点选请求的候选是派生数据：这里按当前未完成任务重算，而不是返回创建时的快照，
+    因此请求创建之后已完成或已放弃的任务不会再出现在工牌上。
+    """
+    data = store.load(root, device)
+    active = _todos_in(data)
+    return [_with_live_candidates(item, active) for item in data.get("requests", [])
+            if state is None or item.get("state") == state]
 
 
 def resolve_choice(root, device, request_id, task_id):
-    """工牌三键点选：把待点选的改期应用到选中的候选任务上。"""
+    """工牌三键点选：把待点选的改期应用到选中的候选任务上。
+
+    候选是派生数据，所以点选时也要按当前状态校验：任务必须此刻仍然存在、
+    仍处于未完成状态（pending / confirmed）且仍命中候选，否则拒绝这次点选，
+    改期不会落到一条已经做完或已放弃的任务上。
+    """
     data = store.load(root, device)
     request = next((item for item in data.get("requests", []) if item["id"] == request_id), None)
     if request is None:
@@ -176,7 +212,13 @@ def resolve_choice(root, device, request_id, task_id):
     if request.get("time_unrecognized"):
         # 新时间没有绝对值，应用后提醒会被静默关掉，所以拒绝点选，等用户重新说一个时间
         raise ValueError(f"Reschedule time not recognized: {request.get('new_due')!r}")
-    if task_id not in {item["task_id"] for item in request["candidates"]}:
+    current = next((memory for memory in data["memories"] if memory["id"] == task_id), None)
+    if current is None:
+        raise ValueError(f"Unknown task: {task_id}")
+    if current.get("type") != TASK_TYPE or current.get("status") not in ACTIVE_STATUSES:
+        raise ValueError(f"Task is not unfinished: {task_id}")
+    active = _todos_in(data)
+    if task_id not in {item["task_id"] for item in _live_candidates(request, active)}:
         raise ValueError(f"Task not in candidates: {task_id}")
     task = apply_reschedule(root, device, task_id, request.get("new_due"), request.get("new_due_at"))
     if task is None:
@@ -197,6 +239,9 @@ def _add_request(root, device, intent, outcome, state):
     同一设备下内容相同的待点选请求不重复堆积：referent 与 new_due 归一化后相同、
     且仍处于 needs_choice 状态的请求直接复用，用户反复说同一句改期工牌上也只有一条候选。
     已经 applied 的请求不参与判重（它已经落定，不能拿来顶替新的待点选请求）。
+
+    候选是派生数据：落盘时仍记一份创建时刻的候选留作记录，但返回给调用方的是按
+    当前未完成任务重算的结果，复用旧请求时候选也会跟着当前任务变化。
     """
     data = store.load(root, device)
     requests = data.setdefault("requests", [])
@@ -206,7 +251,7 @@ def _add_request(root, device, intent, outcome, state):
             if existing.get("state") != "needs_choice":
                 continue
             if (normalize(existing.get("referent")), normalize(existing.get("new_due"))) == wanted:
-                return existing
+                return _with_live_candidates(existing, _todos_in(data))
     request = {
         "id": "r_" + secrets.token_hex(6),
         "kind": "reschedule",
@@ -224,4 +269,4 @@ def _add_request(root, device, intent, outcome, state):
     }
     requests.append(request)
     store.save(root, device, data)
-    return request
+    return _with_live_candidates(request, _todos_in(data))

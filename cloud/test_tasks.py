@@ -281,6 +281,90 @@ class TestRescheduleMatching(TaskTestCase):
         self.assertEqual(len(tasks.list_requests(self.data, DEVICE)), 2)
 
 
+class TestDerivedCandidates(TaskTestCase):
+    """候选是派生数据：按当前未完成任务重算，创建时的快照不再被信任。"""
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.make_draft()  # 我周三交初稿
+        _, added = self.record("我周五交初稿", "g" * 24)
+        self.second = added[0]
+
+    def poll_candidates(self):
+        """设备轮询会拿到的候选列表。"""
+        listed = tasks.list_requests(self.data, DEVICE, "needs_choice")
+        self.assertEqual(len(listed), 1)
+        return listed[0]["candidates"]
+
+    def test_done_candidate_is_dropped_from_poll(self):
+        self.reschedule("初稿改到下周一", "h" * 24)
+        self.assertEqual({item["task_id"] for item in self.poll_candidates()},
+                         {self.first["id"], self.second["id"]})
+        store.update_status(self.data, DEVICE, self.second["id"], "done")
+        self.assertEqual([item["task_id"] for item in self.poll_candidates()], [self.first["id"]])
+
+    def test_dismissed_candidate_is_dropped_from_poll(self):
+        self.reschedule("初稿改到下周一", "h" * 24)
+        store.update_status(self.data, DEVICE, self.second["id"], "dismissed")
+        self.assertEqual([item["task_id"] for item in self.poll_candidates()], [self.first["id"]])
+
+    def test_all_candidates_finished_leaves_an_empty_list(self):
+        self.reschedule("初稿改到下周一", "h" * 24)
+        store.update_status(self.data, DEVICE, self.first["id"], "done")
+        store.update_status(self.data, DEVICE, self.second["id"], "dismissed")
+        self.assertEqual(self.poll_candidates(), [])
+
+    def test_choosing_a_finished_task_is_rejected(self):
+        outcome = self.reschedule("初稿改到下周一", "h" * 24)
+        for status in ("done", "dismissed"):
+            with self.subTest(status=status):
+                store.update_status(self.data, DEVICE, self.second["id"], status)
+                before = store.get(self.data, DEVICE, self.second["id"])
+                with self.assertRaises(ValueError):
+                    tasks.resolve_choice(self.data, DEVICE, outcome["request"]["id"],
+                                         self.second["id"])
+                after = store.get(self.data, DEVICE, self.second["id"])
+                self.assertEqual((after["due"], after["due_at"], after["due_version"]),
+                                 (before["due"], before["due_at"], before["due_version"]))
+                self.assertEqual(after["reminder"], before["reminder"])
+                store.update_status(self.data, DEVICE, self.second["id"], "pending")
+        # 被拒绝的点选不落定请求，另一条任务也没被顺手改掉
+        self.assertEqual([item["id"] for item in tasks.list_requests(self.data, DEVICE,
+                                                                     "needs_choice")],
+                         [outcome["request"]["id"]])
+        self.assertEqual(store.get(self.data, DEVICE, self.first["id"])["due"], "周三")
+
+    def test_reused_request_follows_current_tasks(self):
+        first = self.reschedule("初稿改到下周一", "h" * 24)
+        self.assertEqual({item["task_id"] for item in first["request"]["candidates"]},
+                         {self.first["id"], self.second["id"]})
+        # 期间新建一条更匹配的未完成任务：它的截止时间正好就是改期要改到的时间
+        _, added = self.record("我下周一交初稿", "x" * 24)
+        self.assertEqual(len(added), 1)
+        third = added[0]
+
+        again = self.reschedule("初稿改到下周一", "v" * 24)  # 同一句又说一遍，复用同一条请求
+        self.assertEqual(again["request"]["id"], first["request"]["id"])
+        self.assertEqual(len(tasks.list_requests(self.data, DEVICE)), 1)
+
+        live = self.poll_candidates()
+        self.assertEqual({item["task_id"] for item in live},
+                         {self.first["id"], self.second["id"], third["id"]})
+        self.assertEqual(live[0]["task_id"], third["id"])  # 更匹配的排在最前
+        self.assertEqual([item["score"] for item in live],
+                         sorted((item["score"] for item in live), reverse=True))
+
+    def test_poll_does_not_rewrite_the_stored_request(self):
+        outcome = self.reschedule("初稿改到下周一", "h" * 24)
+        store.update_status(self.data, DEVICE, self.second["id"], "done")
+        self.poll_candidates()
+        stored = store.load(self.data, DEVICE)["requests"][0]
+        self.assertEqual(stored["id"], outcome["request"]["id"])
+        self.assertEqual(stored["state"], "needs_choice")
+        self.assertEqual({item["task_id"] for item in stored["candidates"]},
+                         {self.first["id"], self.second["id"]})  # 落盘记录不被轮询改写
+
+
 class TestUnrecognizedTime(TaskTestCase):
     """新时间解析不出绝对时间时不得自动改期，只能落成带标记的待点选请求。"""
 
