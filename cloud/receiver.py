@@ -68,12 +68,17 @@ due / due_at / owner / new_due_at / fired_at 允许为 null（时间解析不出
 
 ================== 3) 与上传链路的关系 ==================
 音频分片上传仍是 POST /v1/audio/<device>/<session>/slice/<n> 与
-POST /v1/audio/<device>/<session>/finish/<count>/<frames>，行为未变。
+POST /v1/audio/<device>/<session>/finish/<count>/<frames>。
+分片总超时按分片大小换算（20 秒下限、120 秒上限）；finish 失败时 409 响应体
+为 JSON，missing 列出缺失的分片序号（旧固件忽略响应体即可）。合成 WAV 在全局锁
+外完成，job.json 只在 WAV 落盘后原子发布，启动时会修复上次崩溃留下的半发布状态。
 任务数据落在 <output>/memories/<device>.json，由 cloud/store.py 管理。
 """
 
 import argparse
 import json
+import math
+import os
 import re
 import secrets
 import threading
@@ -94,8 +99,29 @@ PREFIX = re.compile(r"/v1/audio/([a-f0-9]{12})/([a-f0-9]{24})/"
                     r"(?:slice/(\d{1,3})|finish/(\d{1,3})/(\d{1,5}))")
 DEVICE_ROUTE = re.compile(r"/v1/device/([a-f0-9]{12})/(poll|action)")
 KEY = re.compile(r"[a-f0-9]{64}")
+# 数据目录里只有 <session>.wav / <session>.tmp / <session>.part 属于接收端。
+SESSION_FILE = re.compile(r"[a-f0-9]{24}\.(?:wav|tmp|part)")
+SESSION_DIR = re.compile(r"[a-f0-9]{24}")
 ACTIONS = ("confirm", "choose", "dismiss_request", "ack_reminder")
 MAX_ACTION_BYTES = 4096
+# 分片总超时：按最大分片大小换算，8 KiB/s 是仍接受的最低速率；
+# 5 秒余量覆盖 chunk 头与 TCP 重传抖动；20 秒下限保住短尾片，
+# 120 秒上限避免慢连接长期占用处理线程。
+MIN_SLICE_RATE = 8 * 1024
+SLICE_TIMEOUT_MARGIN = 5.0
+SLICE_TIMEOUT_MIN = 20.0
+SLICE_TIMEOUT_MAX = 120.0
+
+
+def slice_timeout(size=SLICE_BYTES):
+    """Deadline for one chunked slice, scaled by its maximum size.
+
+    The device sends chunked bodies without Content-Length, so the deadline is
+    derived from the largest possible slice. A 320,000-byte slice at 8 KiB/s
+    needs about 40 s and gets a 5 s margin instead of the old fixed 20 s.
+    """
+    scaled = math.ceil(size / MIN_SLICE_RATE) + SLICE_TIMEOUT_MARGIN
+    return min(SLICE_TIMEOUT_MAX, max(SLICE_TIMEOUT_MIN, scaled))
 
 
 def task_model():
@@ -113,14 +139,22 @@ class AudioServer(ThreadingHTTPServer):
         self.output.mkdir(parents=True, exist_ok=True)
         self.key = key
         self.lock = threading.Lock()
+        self.assembly_cv = threading.Condition()
+        self.assemblies = set()   # 正在 finish 的会话，防止同一会话并发重复合成
+        self.sealing = set()      # 已通过校验、正在发布 WAV 的会话
         super().__init__(address, AudioHandler)
+
+    @staticmethod
+    def _session_key(session):
+        return str(session)
 
     def save_slice(self, session, seq, pcm):
         part = session / f"{seq:03d}.pcm"
         with self.lock:
             if part.exists():
                 return 204 if part.read_bytes() == pcm else 409
-            if session.with_suffix(".wav").exists():
+            if (self._session_key(session) in self.sealing
+                    or session.with_suffix(".wav").exists()):
                 return 409
             session.mkdir(parents=True, exist_ok=True)
             pending = part.with_suffix(".tmp")
@@ -129,36 +163,137 @@ class AudioServer(ThreadingHTTPServer):
         return 204
 
     def finish(self, session, count, frames):
-        if not 1 <= count <= MAX_SLICES or not (count - 1) * FRAMES_PER_SLICE < frames <= count * FRAMES_PER_SLICE:
-            return 400
-        wav = session.with_suffix(".wav")
-        with self.lock:
-            parts = sorted(session.glob("*.pcm"))
-            if len(parts) != count:
-                return 409
-            for i, part in enumerate(parts):
-                required = SLICE_BYTES if i < count - 1 else (
-                    frames - (count - 1) * FRAMES_PER_SLICE) * FRAME_BYTES
-                if part.name != f"{i:03d}.pcm" or part.stat().st_size != required:
-                    return 409
-            if not wav.exists():
-                pending = wav.with_suffix(".tmp")
-                with wave.open(str(pending), "wb") as output:
-                    output.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-                    for part in parts:
-                        with part.open("rb") as pcm:
-                            while block := pcm.read(64 * 1024):
-                                output.writeframesraw(block)
-                pending.replace(wav)
-                print(f"SAVED {wav} ({frames / FRAMES_PER_SECOND:.2f} s, {count} slices)", flush=True)
-            self.queue_job(session, frames, count)
-        return 204
+        """校验、合成并发布一个会话，返回 (状态码, 响应体)；成功时响应体为 None。
 
-    def queue_job(self, session, frames, count):
-        """Record a pending transcription job next to the slices, once per session."""
+        合成与落盘在全局锁外完成，全局锁只保护分片校验、sealing 标记与两次 rename。
+        同一会话的 finish 由 assembly_cv 串行化，后来者等前者发布完直接返回 204。
+        """
+        if (not 1 <= count <= MAX_SLICES
+                or not (count - 1) * FRAMES_PER_SLICE < frames <= count * FRAMES_PER_SLICE):
+            return 400, {"error": "invalid slice count or frame count",
+                         "count": count, "frames": frames}
+        key = self._session_key(session)
+        with self.assembly_cv:
+            while key in self.assemblies:
+                self.assembly_cv.wait()
+            self.assemblies.add(key)
+        try:
+            return self._finish(session, count, frames)
+        finally:
+            with self.assembly_cv:
+                self.assemblies.discard(key)
+                self.assembly_cv.notify_all()
+
+    def _finish(self, session, count, frames):
+        self.recover_session(session, drop_dangling=False)
+        wav = session.with_suffix(".wav")
         job = session / JOB_NAME
-        if job.exists():
-            return
+        with self.lock:
+            parts, missing, invalid, unexpected = self._inspect(session, count, frames)
+            if missing or invalid or unexpected:
+                return 409, {"error": "finish mismatch", "missing": missing,
+                             "invalid": invalid, "unexpected": unexpected,
+                             "expected": count}
+            wav_ready, job_ready = wav.exists(), job.exists()
+            if job_ready and not wav_ready:
+                # 旧状态：job 指向不存在的 WAV，删掉旧 job 并按本次请求重建。
+                job.unlink(missing_ok=True)
+                job_ready = False
+            if not (wav_ready and job_ready):
+                self.sealing.add(self._session_key(session))
+        if wav_ready and job_ready:
+            return 204, None
+
+        job_tmp = wav_tmp = None
+        created_wav = False
+        try:
+            # 提交顺序：job.json.tmp（意图）→ WAV → job.json。崩在任一步都能被恢复补齐。
+            if not job_ready:
+                job_tmp = self._write_job_intent(session, frames, count)
+            if not wav_ready:
+                wav_tmp = self._assemble_wav(session, parts)
+                with self.lock:
+                    wav_tmp.replace(wav)
+                    wav_tmp = None
+                    created_wav = True
+            if job_tmp is not None:
+                with self.lock:
+                    self._publish(job_tmp, job)
+                    job_tmp = None
+            if created_wav:
+                print(f"SAVED {wav} ({frames / FRAMES_PER_SECOND:.2f} s, "
+                      f"{count} slices)", flush=True)
+            if not job_ready:
+                print(f"QUEUED {job}", flush=True)
+            return 204, None
+        except Exception:
+            self._rollback(wav, job, job_tmp, wav_tmp, created_wav)
+            raise
+        finally:
+            with self.lock:
+                self.sealing.discard(self._session_key(session))
+
+    def _rollback(self, wav, job, job_tmp, wav_tmp, created_wav):
+        """异常回滚：只删除本次调用新建的文件，不动已有 WAV 与分片。"""
+        if job_tmp is not None:
+            job_tmp.unlink(missing_ok=True)
+        if wav_tmp is not None:
+            wav_tmp.unlink(missing_ok=True)
+        if created_wav and wav.exists() and not job.exists():
+            wav.unlink(missing_ok=True)
+
+    @staticmethod
+    def _inspect(session, count, frames):
+        """返回 (按序分片, 缺失序号, 尺寸不符序号, 多余文件名)。"""
+        by_name = {part.name: part for part in session.glob("*.pcm")}
+        ordered, missing, invalid = [], [], []
+        expected = set()
+        for index in range(count):
+            name = f"{index:03d}.pcm"
+            expected.add(name)
+            required = SLICE_BYTES if index < count - 1 else (
+                frames - (count - 1) * FRAMES_PER_SLICE) * FRAME_BYTES
+            part = by_name.get(name)
+            if part is None:
+                missing.append(index)
+            elif part.stat().st_size != required:
+                invalid.append(index)
+            else:
+                ordered.append(part)
+        unexpected = sorted(set(by_name) - expected)
+        return ordered, missing, invalid, unexpected
+
+    def _assemble_wav(self, session, parts):
+        """在全局锁外把分片拼成 WAV 临时文件，返回临时路径。
+
+        先写 <session>.part，成功关闭并 fsync 后才改名为 <session>.tmp；
+        崩溃留下的 .part 一律视为半成品，恢复时直接丢弃。
+        """
+        wav = session.with_suffix(".wav")
+        partial = session.with_suffix(".part")
+        pending = wav.with_suffix(".tmp")
+        try:
+            with wave.open(str(partial), "wb") as output:
+                output.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+                for part in parts:
+                    with part.open("rb") as pcm:
+                        while block := pcm.read(64 * 1024):
+                            output.writeframesraw(block)
+            self._fsync(partial)
+            partial.replace(pending)
+        except Exception:
+            partial.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
+            raise
+        return pending
+
+    @staticmethod
+    def _fsync(path):
+        with path.open("rb+") as handle:
+            os.fsync(handle.fileno())
+
+    @staticmethod
+    def _job_payload(session, frames, count, **extra):
         payload = {
             "device": session.parent.name,
             "session": session.name,
@@ -170,10 +305,97 @@ class AudioServer(ThreadingHTTPServer):
             "attempts": 0,
             "created": time.time(),
         }
-        pending = session / (JOB_NAME + ".tmp")
-        pending.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        pending.replace(job)
-        print(f"QUEUED {job}", flush=True)
+        payload.update(extra)
+        return payload
+
+    def _write_job_intent(self, session, frames, count, **extra):
+        """先写 job.json.tmp，崩溃后恢复进程可据此补齐或丢弃整笔发布。"""
+        job_tmp = session / (JOB_NAME + ".tmp")
+        payload = self._job_payload(session, frames, count, **extra)
+        try:
+            job_tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            self._fsync(job_tmp)
+        except Exception:
+            job_tmp.unlink(missing_ok=True)
+            raise
+        return job_tmp
+
+    @staticmethod
+    def _publish(source, target):
+        source.replace(target)
+
+    @staticmethod
+    def _read_json(path):
+        try:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+
+    def recover_session(self, session, drop_dangling=True):
+        """处理一次崩溃留下的半发布状态：能补则补，不能补则清理。"""
+        job = session / JOB_NAME
+        job_tmp = session / (JOB_NAME + ".tmp")
+        wav = session.with_suffix(".wav")
+        wav_tmp = wav.with_suffix(".tmp")
+        partial = session.with_suffix(".part")
+        # .part 是合成到一半的音频，任何恢复路径都不能采用。
+        partial.unlink(missing_ok=True)
+        if job_tmp.exists():
+            payload = self._read_json(job_tmp)
+            if payload is not None and payload.get("wav") == wav.name and (
+                    wav.exists() or wav_tmp.exists()):
+                if wav_tmp.exists() and not wav.exists():
+                    wav_tmp.replace(wav)
+                elif wav_tmp.exists():
+                    wav_tmp.unlink(missing_ok=True)
+                if job.exists():
+                    job_tmp.unlink(missing_ok=True)
+                else:
+                    job_tmp.replace(job)
+                    print(f"RECOVERED {job}", flush=True)
+                return
+            job_tmp.unlink(missing_ok=True)
+            wav_tmp.unlink(missing_ok=True)
+        elif wav_tmp.exists():
+            wav_tmp.unlink(missing_ok=True)
+        if wav.exists() and not job.exists():
+            self._adopt_wav(session, wav)
+        elif job.exists() and not wav.exists() and drop_dangling:
+            job.unlink()
+            print(f"DROPPED {job} (missing wav)", flush=True)
+
+    def _adopt_wav(self, session, wav):
+        """给旧写入顺序遗留的无 job WAV 补一条 job，避免孤儿音频。"""
+        try:
+            with wave.open(str(wav), "rb") as audio:
+                if (audio.getnchannels(), audio.getsampwidth(),
+                        audio.getframerate()) != (1, 2, RATE):
+                    return
+                frames = audio.getnframes() // (FRAME_BYTES // 2)
+        except (OSError, wave.Error):
+            return
+        if frames <= 0:
+            return
+        count = max(1, math.ceil(frames / FRAMES_PER_SLICE))
+        job_tmp = self._write_job_intent(session, frames, count, recovered=True)
+        with self.lock:
+            self._publish(job_tmp, session / JOB_NAME)
+        print(f"ADOPTED {wav} ({frames} frames)", flush=True)
+
+    def recover_pending(self):
+        """启动时扫描数据目录，修复上次进程崩溃留下的半发布会话。"""
+        for job_tmp in sorted(self.output.glob(f"*/*/{JOB_NAME}.tmp")):
+            if SESSION_DIR.fullmatch(job_tmp.parent.name):
+                self.recover_session(job_tmp.parent)
+        for wav in sorted(self.output.glob("*/*.wav")):
+            if SESSION_FILE.fullmatch(wav.name):
+                self.recover_session(wav.parent / wav.stem)
+        for wav_tmp in sorted(self.output.glob("*/*.tmp")):
+            if SESSION_FILE.fullmatch(wav_tmp.name):
+                self.recover_session(wav_tmp.parent / wav_tmp.stem)
+        for partial in sorted(self.output.glob("*/*.part")):
+            if SESSION_FILE.fullmatch(partial.name):
+                self.recover_session(partial.parent / partial.stem)
 
     def poll(self, device):
         """组装一次轮询响应：待确认任务、待点选的改期请求、到点提醒。
@@ -407,7 +629,7 @@ class AudioHandler(BaseHTTPRequestHandler):
                 or self.headers.get("Content-Length") is not None):
             raise ValueError("expected chunked data")
         body = bytearray()
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + slice_timeout()
         while time.monotonic() < deadline:
             raw_size = self.rfile.readline(16)
             if not re.fullmatch(rb"[0-9a-fA-F]{1,6}\r\n", raw_size):
@@ -466,9 +688,16 @@ class AudioHandler(BaseHTTPRequestHandler):
             elif self.headers.get("Content-Length") != "0" or self.headers.get("Transfer-Encoding") is not None:
                 self.reply(400)
             else:
-                self.reply(self.server.finish(session, int(count), int(frames)))
+                status, payload = self.server.finish(session, int(count), int(frames))
+                if payload is None:
+                    self.reply(status)
+                else:
+                    self.reply_json(status, payload)
         except (ValueError, TimeoutError):
             self.reply(400)
+        except wave.Error as error:
+            self.log_error("wav error: %s", error)
+            self.reply(500)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except OSError as error:
@@ -504,6 +733,7 @@ def main():
     args = parser.parse_args()
     try:
         with AudioServer((args.bind, args.port), args.output, local_key(args.output, create=True)) as server:
+            server.recover_pending()
             print(f"Listening on {args.bind}:{server.server_port}; saving under {args.output}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

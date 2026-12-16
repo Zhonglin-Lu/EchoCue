@@ -25,8 +25,13 @@ def write_json(path, payload):
     pending.replace(path)
 
 
-def find_jobs(root, stale):
-    """Yield (job_path, payload) for jobs that are pending or stuck in processing."""
+def find_jobs(root, stale, retry_failed=False, retried=None):
+    """Yield (job_path, payload) for jobs that are pending or stuck in processing.
+
+    ``retry_failed`` additionally yields failed jobs once per worker run: the
+    caller passes the same ``retried`` set to each call so an operator-triggered
+    retry cannot turn into an endless loop.
+    """
     now = time.time()
     for job in sorted(Path(root).glob(f"*/*/{JOB_NAME}")):
         try:
@@ -38,6 +43,12 @@ def find_jobs(root, stale):
         if status == "pending":
             yield job, payload
         elif status == "processing" and now - payload.get("started", now) > stale:
+            yield job, payload
+        elif status == "failed" and retry_failed:
+            if retried is not None:
+                if job in retried:
+                    continue
+                retried.add(job)
             yield job, payload
 
 
@@ -143,6 +154,8 @@ def main():
     parser.add_argument("--stale", type=float, default=STALE_SECONDS,
                         help="reclaim jobs stuck in processing for this many seconds")
     parser.add_argument("--once", action="store_true", help="process current jobs and exit")
+    parser.add_argument("--retry-failed", action="store_true",
+                        help="attempt each failed job once per worker run (default off)")
     parser.add_argument("--model-dir", default=None, help="faster-whisper model directory")
     parser.add_argument("--model-size", default="large-v3-turbo")
     parser.add_argument("--device", default="cpu")
@@ -160,8 +173,11 @@ def main():
         "device": args.device,
         "compute_type": args.compute_type,
     }
+    retried_failed = set()
     while True:
-        for job_path, payload in find_jobs(args.data, args.stale):
+        for job_path, payload in find_jobs(args.data, args.stale,
+                                           retry_failed=args.retry_failed,
+                                           retried=retried_failed):
             handle(job_path, payload, args.backend, options)
         if args.once:
             return

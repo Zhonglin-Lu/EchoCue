@@ -37,6 +37,9 @@ class ReceiverTest(unittest.TestCase):
         self.server.output = Path(self.temp.name)
         self.server.lock = threading.Lock()
         self.server.key = self.key
+        self.server.assembly_cv = threading.Condition()
+        self.server.assemblies = set()
+        self.server.sealing = set()
 
     def post(self, suffix, chunks=None, key=None):
         path = f"/v1/audio/{self.device}/{self.session}/{suffix}"
