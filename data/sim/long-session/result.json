@@ -1,9 +1,9 @@
 {
   "scenario": "long-session",
-  "ok": false,
+  "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/long-session",
-  "started": "2026-12-17T00:37:11",
-  "elapsed_s": 3.931,
+  "started": "2026-12-17T00:47:26",
+  "elapsed_s": 3.828,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -22,12 +22,12 @@
     {
       "name": "asr.exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64ba5567/001ceb4c5d1c6c5a8818b01f/transcript.json (0.07 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9fc05bf/d1b1c368a87c864973d43758/transcript.json (0.07 s)"
     },
     {
       "name": "audio.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64ba5567/001ceb4c5d1c6c5a8818b01f.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9fc05bf/d1b1c368a87c864973d43758.wav"
     },
     {
       "name": "audio.wav_params",
@@ -47,12 +47,12 @@
     {
       "name": "audio.wav_digest",
       "ok": true,
-      "detail": "内容哈希 18bf88507e5d6e35 与上传字节不符"
+      "detail": "内容哈希 5cb620e94db64e0b 与上传字节不符"
     },
     {
       "name": "audio.pcm_parts",
-      "ok": false,
-      "detail": "分片文件 0 个，期望 180 个"
+      "ok": true,
+      "detail": "finish 后分片文件 0 个，期望 0（PCM 已清理）"
     },
     {
       "name": "audio.no_temp_files",
@@ -62,7 +62,7 @@
     {
       "name": "asr.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64ba5567/001ceb4c5d1c6c5a8818b01f"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9fc05bf/d1b1c368a87c864973d43758"
     },
     {
       "name": "asr.job_fields",
@@ -81,7 +81,7 @@
     {
       "name": "asr.transcript_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64ba5567/001ceb4c5d1c6c5a8818b01f"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9fc05bf/d1b1c368a87c864973d43758"
     },
     {
       "name": "asr.transcript_stub",
@@ -91,7 +91,7 @@
     {
       "name": "receiver.log_saved_line",
       "ok": true,
-      "detail": "SAVED /workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64******/001ceb4c5d1c6c5a8818b01f.wav (1800.00 s, 180 slices)"
+      "detail": "SAVED /workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9******/d1b1c368a87c864973d43758.wav (1800.00 s, 180 slices)"
     }
   ],
   "observations": [],
@@ -101,21 +101,21 @@
       "slices": 180,
       "bytes": 57600000,
       "audio_seconds": 1800.0,
-      "elapsed": 2.987,
-      "throughput_bytes_per_s": 19283146.1,
-      "realtime_factor": 0.0017,
+      "elapsed": 2.958,
+      "throughput_bytes_per_s": 19474339.3,
+      "realtime_factor": 0.0016,
       "retry_count": 0
     },
     "finish": {
       "http": 204,
-      "seconds": 0.27,
+      "seconds": 0.245,
       "bytes_assembled": 57600044
     },
     "poll_during_finish": {
-      "samples": 10,
+      "samples": 9,
       "failures": 0,
-      "max_s": 0.0036,
-      "p95_s": 0.0036,
+      "max_s": 0.0033,
+      "p95_s": 0.0033,
       "median_s": 0.001
     },
     "asr": {
@@ -129,7 +129,7 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/aa6f64ba5567/001ceb4c5d1c6c5a8818b01f/transcript.json (0.07 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/1ee7a9fc05bf/d1b1c368a87c864973d43758/transcript.json (0.07 s)",
       "stderr": ""
     },
     "wav_bytes": 57600044,
@@ -137,7 +137,7 @@
     "pruned_pcm": 0
   },
   "findings": [
-    "receiver 在 finish 里持有全局锁做整段 WAV 拼装：1800 秒会话（57600044 字节）拼接耗时 0.27s，期间其它设备的 poll 被串行阻塞（见 poll_during_finish）。",
+    "receiver 在 finish 里持有全局锁做整段 WAV 拼装：1800 秒会话（57600044 字节）拼接耗时 0.245s，期间其它设备的 poll 被串行阻塞（见 poll_during_finish）。",
     "单会话硬上限 180 片 = 30 分钟；第 181 片直接 400，没有「会话已满」的显式错误，finish 也无法补传。"
   ],
   "commands": [

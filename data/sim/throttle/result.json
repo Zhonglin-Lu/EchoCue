@@ -2,8 +2,8 @@
   "scenario": "throttle",
   "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle",
-  "started": "2026-12-17T00:34:25",
-  "elapsed_s": 102.839,
+  "started": "2026-12-17T00:44:39",
+  "elapsed_s": 102.893,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -12,55 +12,55 @@
     {
       "name": "throttle.fast_slice_204",
       "ok": true,
-      "detail": "16.004s / HTTP 204"
+      "detail": "16.008s / HTTP 204"
     },
     {
       "name": "throttle.slow_slice_204",
       "ok": true,
-      "detail": "40.003s，理论 40.0s，error=None"
+      "detail": "40.004s，理论 40.0s，error=None"
     },
     {
       "name": "throttle.slow_slice_within_budget",
       "ok": true,
-      "detail": "实测 40.003s（8 KB/s × 320 KB 理论 40 s）"
+      "detail": "实测 40.004s（8 KB/s × 320 KB 理论 40 s）"
     },
     {
       "name": "throttle.over_budget_still_fails",
       "ok": true,
-      "detail": "46.722s 后仍成功，超时保护失效"
+      "detail": "46.721s 后仍成功，超时保护失效"
     },
     {
       "name": "throttle.over_budget_cut_before_cap",
       "ok": true,
-      "detail": "实测 46.722s，上限 150.0s"
+      "detail": "实测 46.721s，上限 150.0s"
     },
     {
       "name": "throttle.no_partial_slice_file",
       "ok": true,
-      "detail": "已落盘 ['000.pcm', '001.pcm']"
+      "detail": "未 finish 会话的分片=[('000.pcm', 320000), ('001.pcm', 320000)]，期望 000/001 各 320000 B"
     }
   ],
   "observations": [
     {
       "name": "throttle.budget",
-      "detail": "20000 B/s → 16.004s；8000 B/s → 40.003s；1000 B/s → 46.722s 后失败"
+      "detail": "20000 B/s → 16.008s；8000 B/s → 40.004s；1000 B/s → 46.721s 后失败"
     }
   ],
   "metrics": {
     "fast_slice": {
       "bps": 20000,
-      "seconds": 16.004,
+      "seconds": 16.008,
       "status": 204
     },
     "slow_slice": {
       "bps": 8000,
-      "seconds": 40.003,
+      "seconds": 40.004,
       "status": 204,
       "error": null
     },
     "over_budget_slice": {
       "bps": 1000,
-      "seconds": 46.722,
+      "seconds": 46.721,
       "error": "slice 2: HTTP 400 after 1 attempts (BrokenPipeError: [Errno 32] Broken pipe)"
     }
   },

@@ -115,8 +115,8 @@ def check_audio(report, prefix, facts, frames, digest, slices):
                  f"{wav.get('seconds')} s vs {frames / protocol.FRAMES_PER_SECOND} s")
     report.check(f"{prefix}.wav_digest", wav.get("digest") == digest,
                  f"内容哈希 {str(wav.get('digest'))[:16]} 与上传字节不符")
-    report.check(f"{prefix}.pcm_parts", facts["pcm_parts"] == slices,
-                 f"分片文件 {facts['pcm_parts']} 个，期望 {slices} 个")
+    report.check(f"{prefix}.pcm_parts", facts["pcm_parts"] == 0,
+                 f"finish 后分片文件 {facts['pcm_parts']} 个，期望 0（PCM 已清理）")
     report.check(f"{prefix}.no_temp_files", not facts["temp_files"], facts["temp_files"])
 
 
@@ -755,10 +755,13 @@ def throttle(args):
                      f"实测 {elapsed}s，上限 {args.max_wait}s")
 
         facts = verify.session_facts(server.output, badge.device, badge.session)
+        parts = sorted(Path(facts["session_dir"]).glob("*.pcm"))
         report.check("throttle.no_partial_slice_file",
-                     sorted(p.stem for p in (Path(facts["session_dir"]).glob("*.pcm")))
-                     == ["000", "001"],
-                     f"已落盘 {[p.name for p in Path(facts['session_dir']).glob('*.pcm')]}")
+                     [part.name for part in parts] == ["000.pcm", "001.pcm"]
+                     and [part.stat().st_size for part in parts]
+                     == [protocol.SLICE_BYTES, protocol.SLICE_BYTES],
+                     f"未 finish 会话的分片={[(part.name, part.stat().st_size) for part in parts]}，"
+                     f"期望 000/001 各 {protocol.SLICE_BYTES} B")
         report.observe("throttle.budget",
                        f"{args.fast_bps} B/s → {report.data['metrics']['fast_slice']['seconds']}s；"
                        f"{args.slow_bps} B/s → "

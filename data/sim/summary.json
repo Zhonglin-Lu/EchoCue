@@ -1,47 +1,36 @@
 {
-  "started": "2026-12-17T00:34:24",
+  "started": "2026-12-17T00:44:38",
   "scenarios": {
     "smoke": {
-      "ok": false,
-      "elapsed_s": 0.697,
-      "failed": [
-        "probe.partial.pcm_parts",
-        "probe.out_of_order.pcm_parts",
-        "audio.pcm_parts"
-      ],
+      "ok": true,
+      "elapsed_s": 0.785,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/smoke"
     },
     "throttle": {
       "ok": true,
-      "elapsed_s": 102.839,
+      "elapsed_s": 102.893,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle"
     },
     "disconnect": {
-      "ok": false,
-      "elapsed_s": 62.282,
-      "failed": [
-        "disconnect.pcm_parts"
-      ],
+      "ok": true,
+      "elapsed_s": 62.264,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect"
     },
     "concurrent": {
-      "ok": false,
-      "elapsed_s": 1.382,
-      "failed": [
-        "unit_bc2703/c2480b.pcm_parts",
-        "unit_b463f2/c5a501.pcm_parts"
-      ],
+      "ok": true,
+      "elapsed_s": 1.42,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent"
     },
     "long-session": {
-      "ok": false,
-      "elapsed_s": 3.931,
-      "failed": [
-        "audio.pcm_parts"
-      ],
+      "ok": true,
+      "elapsed_s": 3.828,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/long-session"
     }
   },
-  "ok": false
+  "ok": true
 }
