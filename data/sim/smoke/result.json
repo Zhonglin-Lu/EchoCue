@@ -1,9 +1,9 @@
 {
   "scenario": "smoke",
-  "ok": false,
+  "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/smoke",
-  "started": "2026-12-16T23:33:59",
-  "elapsed_s": 0.774,
+  "started": "2026-12-16T23:46:21",
+  "elapsed_s": 0.828,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -25,14 +25,24 @@
       "detail": "HTTP 204"
     },
     {
-      "name": "probe.finish_missing_slice_409",
+      "name": "probe.finish_409_status_only_legacy",
       "ok": true,
-      "detail": "HTTP 409"
+      "detail": "HTTP 409（旧固件忽略 body，只看状态码）"
     },
     {
-      "name": "probe.finish_409_no_diagnostic",
-      "ok": false,
-      "detail": "409 响应体为空 body=b'{\"error\": \"finish mismatch\", \"missing\": [1], \"invalid\": [], \"unexpected\": [], \"expected\": 2}'，设备无法知道缺哪一片"
+      "name": "probe.finish_409_body_parseable",
+      "ok": true,
+      "detail": "body=b'{\"error\": \"finish mismatch\", \"missing\": [1], \"invalid\": [], \"unexpected\": [], \"expected\": 2}'"
+    },
+    {
+      "name": "probe.finish_409_missing_list",
+      "ok": true,
+      "detail": "missing=[1]，期望 [1]：已传 000，声明 2 片，缺 001"
+    },
+    {
+      "name": "probe.finish_409_schema",
+      "ok": true,
+      "detail": "keys=['error', 'expected', 'invalid', 'missing', 'unexpected'] invalid=[] unexpected=[] expected=2"
     },
     {
       "name": "probe.duplicate_conflict_409",
@@ -67,7 +77,7 @@
     {
       "name": "probe.partial.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/7df76980f03a/6d8b0977669a49a249859667.wav"
     },
     {
       "name": "probe.partial.wav_params",
@@ -87,7 +97,7 @@
     {
       "name": "probe.partial.wav_digest",
       "ok": true,
-      "detail": "内容哈希 6358c77c64734071 与上传字节不符"
+      "detail": "内容哈希 feff189d70e7fb04 与上传字节不符"
     },
     {
       "name": "probe.partial.pcm_parts",
@@ -107,7 +117,7 @@
     {
       "name": "probe.out_of_order.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/e4942724a4a4/cf8b26ef0ac89669de0078fe.wav"
     },
     {
       "name": "probe.out_of_order.wav_params",
@@ -127,7 +137,7 @@
     {
       "name": "probe.out_of_order.wav_digest",
       "ok": true,
-      "detail": "内容哈希 f8834b3b1b377892 与上传字节不符"
+      "detail": "内容哈希 eec52fe06c524e65 与上传字节不符"
     },
     {
       "name": "probe.out_of_order.pcm_parts",
@@ -157,7 +167,7 @@
     {
       "name": "audio.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97.wav"
     },
     {
       "name": "audio.wav_params",
@@ -177,7 +187,7 @@
     {
       "name": "audio.wav_digest",
       "ok": true,
-      "detail": "内容哈希 283ede726b787824 与上传字节不符"
+      "detail": "内容哈希 807b60cd57c9e176 与上传字节不符"
     },
     {
       "name": "audio.pcm_parts",
@@ -192,7 +202,7 @@
     {
       "name": "audio.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97"
     },
     {
       "name": "audio.job_fields",
@@ -211,12 +221,12 @@
     {
       "name": "asr.exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/9e95308e752b/0a532d0f99ae5ebc876c5be5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e/transcript.json (0.0 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/0c6526f7d039/1cafc6b84ff702637fc6c564/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/7df76980f03a/6d8b0977669a49a249859667/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e4942724a4a4/cf8b26ef0ac89669de0078fe/transcript.json (0.0 s)"
     },
     {
       "name": "asr.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97"
     },
     {
       "name": "asr.job_fields",
@@ -235,7 +245,7 @@
     {
       "name": "asr.transcript_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97"
     },
     {
       "name": "asr.transcript_stub",
@@ -266,23 +276,23 @@
       "name": "poll.reminder_for_overdue",
       "ok": true,
       "detail": [
-        "t_5a4ce925f9e2"
+        "t_1d23bd38fbf7"
       ]
     },
     {
       "name": "action.confirm_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'confirm', 'state': 'confirmed', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
+      "detail": "HTTP 200 {'action': 'confirm', 'state': 'confirmed', 'task_id': 't_464d5fc24c2e', 'due_version': 1}"
     },
     {
       "name": "action.confirm_idempotent",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'confirm', 'state': 'already_confirmed', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
+      "detail": "HTTP 200 {'action': 'confirm', 'state': 'already_confirmed', 'task_id': 't_464d5fc24c2e', 'due_version': 1}"
     },
     {
       "name": "action.confirm_stale_version_409",
       "ok": true,
-      "detail": "HTTP 409 {'error': 'stale due_version', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
+      "detail": "HTTP 409 {'error': 'stale due_version', 'task_id': 't_464d5fc24c2e', 'due_version': 1}"
     },
     {
       "name": "action.confirm_unknown_task_404",
@@ -297,27 +307,27 @@
     {
       "name": "action.choose_applied",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'choose', 'state': 'applied', 'request_id': 'r_5bd5279ad69a', 'task_id': 't_bc9091acdd03', 'due': '下周一晚上八点', 'due_at': '2026-12-22T23:33:59', 'due_version': 2}"
+      "detail": "HTTP 200 {'action': 'choose', 'state': 'applied', 'request_id': 'r_770131a0ab73', 'task_id': 't_bcee393936c8', 'due': '下周一晚上八点', 'due_at': '2026-12-22T23:46:22', 'due_version': 2}"
     },
     {
       "name": "action.choose_twice_409",
       "ok": true,
-      "detail": "HTTP 409 {'error': 'request is applied', 'request_id': 'r_5bd5279ad69a'}"
+      "detail": "HTTP 409 {'error': 'request is applied', 'request_id': 'r_770131a0ab73'}"
     },
     {
       "name": "action.dismiss_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'dismissed', 'request_id': 'r_abaa56477c32'}"
+      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'dismissed', 'request_id': 'r_a2ba20657a7e'}"
     },
     {
       "name": "action.dismiss_idempotent",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'already_dismissed', 'request_id': 'r_abaa56477c32'}"
+      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'already_dismissed', 'request_id': 'r_a2ba20657a7e'}"
     },
     {
       "name": "action.ack_reminder_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'ack_reminder', 'state': 'acked', 'task_id': 't_5a4ce925f9e2', 'due_version': 1, 'acked_at': 1797435239.6580713}"
+      "detail": "HTTP 200 {'action': 'ack_reminder', 'state': 'acked', 'task_id': 't_1d23bd38fbf7', 'due_version': 1, 'acked_at': 1797435982.4692595}"
     },
     {
       "name": "action.ack_idempotent",
@@ -329,10 +339,10 @@
       "ok": true,
       "detail": [
         {
-          "task_id": "t_5a4ce925f9e2",
+          "task_id": "t_1d23bd38fbf7",
           "content": "复习线性代数第三章",
           "due": "今天",
-          "due_at": "2026-12-16T23:31:59",
+          "due_at": "2026-12-16T23:44:22",
           "due_version": 1,
           "owner": "self"
         }
@@ -342,7 +352,7 @@
       "name": "poll.done_task_not_candidate",
       "ok": true,
       "detail": [
-        "t_f15bc804fb41"
+        "t_464d5fc24c2e"
       ]
     },
     {
@@ -358,12 +368,16 @@
         "reminder": {
           "state": "fired",
           "version": 1,
-          "fired_at": 1797435239.664253
+          "fired_at": 1797435982.476621
         }
       }
     }
   ],
   "observations": [
+    {
+      "name": "probe.finish_409_body",
+      "detail": "HTTP 409 body={\"error\": \"finish mismatch\", \"missing\": [1], \"invalid\": [], \"unexpected\": [], \"expected\": 2}"
+    },
     {
       "name": "probe.out_of_order_arrival",
       "detail": "按 [2, 0, 1] 顺序到达，finish/3/1500 → HTTP 204"
@@ -378,7 +392,11 @@
     },
     {
       "name": "reminder.disconnect_probe",
-      "detail": "任务 t_3631aa6326d2 的提醒在设备掉线的那次 poll 中已置为 fired，再次 poll 不再返回（at-most-once，无重发）"
+      "detail": "任务 t_9fae9f846b73 的提醒在设备掉线的那次 poll 中已置为 fired，再次 poll 不再返回（at-most-once，无重发）"
+    },
+    {
+      "name": "finish.409_contract",
+      "detail": "缺片时 finish 回 409 + JSON（missing/invalid/unexpected/expected）；设备可只补传 missing 的片，旧固件忽略 body 仍按状态码失败"
     }
   ],
   "metrics": {
@@ -389,16 +407,16 @@
       "reminders": 0
     },
     "upload": {
-      "device": "fba6381735be",
-      "session": "87e60ddcc77ae67f2dc4175e",
+      "device": "3e95d63815a9",
+      "session": "40216fa10083966006270c97",
       "frames": 3000,
       "slices": 6,
       "frames_per_slice": 500,
       "bytes": 1920000,
       "audio_seconds": 60.0,
-      "elapsed": 0.1,
-      "throughput_bytes_per_s": 19264362.0,
-      "realtime_factor": 0.0017,
+      "elapsed": 0.059,
+      "throughput_bytes_per_s": 32483236.9,
+      "realtime_factor": 0.001,
       "retry_count": 0,
       "slice_detail": [
         {
@@ -407,7 +425,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.003,
-          "at": 1797435239.414,
+          "at": 1797435982.239,
           "failures": []
         },
         {
@@ -416,7 +434,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.002,
-          "at": 1797435239.416,
+          "at": 1797435982.241,
           "failures": []
         },
         {
@@ -425,7 +443,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.002,
-          "at": 1797435239.418,
+          "at": 1797435982.243,
           "failures": []
         },
         {
@@ -434,7 +452,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.002,
-          "at": 1797435239.42,
+          "at": 1797435982.246,
           "failures": []
         },
         {
@@ -442,8 +460,8 @@
           "frames": 500,
           "status": 204,
           "attempts": 1,
-          "seconds": 0.046,
-          "at": 1797435239.467,
+          "seconds": 0.002,
+          "at": 1797435982.248,
           "failures": []
         },
         {
@@ -451,8 +469,8 @@
           "frames": 500,
           "status": 204,
           "attempts": 1,
-          "seconds": 0.044,
-          "at": 1797435239.511,
+          "seconds": 0.047,
+          "at": 1797435982.295,
           "failures": []
         }
       ]
@@ -468,7 +486,7 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/9e95308e752b/0a532d0f99ae5ebc876c5be5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e/transcript.json (0.0 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/0c6526f7d039/1cafc6b84ff702637fc6c564/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/3e95d63815a9/40216fa10083966006270c97/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/7df76980f03a/6d8b0977669a49a249859667/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e4942724a4a4/cf8b26ef0ac89669de0078fe/transcript.json (0.0 s)",
       "stderr": ""
     },
     "poll.first": {
@@ -477,19 +495,19 @@
       "reminders": 1
     },
     "reschedule": {
-      "task_id": "t_bc9091acdd03",
+      "task_id": "t_bcee393936c8",
       "due": "下周一晚上八点",
-      "due_at": "2026-12-22T23:33:59",
+      "due_at": "2026-12-22T23:46:22",
       "due_version": 2
     },
     "store.after_actions": {
       "tasks": [
         {
-          "id": "t_f15bc804fb41",
+          "id": "t_464d5fc24c2e",
           "content": "周三前提交数据结构实验报告",
           "status": "confirmed",
           "due": "周三",
-          "due_at": "2026-12-18T23:33:59",
+          "due_at": "2026-12-18T23:46:22",
           "due_version": 1,
           "reminder": {
             "state": "armed",
@@ -498,11 +516,11 @@
           }
         },
         {
-          "id": "t_bc9091acdd03",
+          "id": "t_bcee393936c8",
           "content": "周五前提交算法实验报告",
           "status": "pending",
           "due": "下周一晚上八点",
-          "due_at": "2026-12-22T23:33:59",
+          "due_at": "2026-12-22T23:46:22",
           "due_version": 2,
           "reminder": {
             "state": "armed",
@@ -511,37 +529,37 @@
           }
         },
         {
-          "id": "t_5a4ce925f9e2",
+          "id": "t_1d23bd38fbf7",
           "content": "复习线性代数第三章",
           "status": "pending",
           "due": "今天",
-          "due_at": "2026-12-16T23:31:59",
+          "due_at": "2026-12-16T23:44:22",
           "due_version": 1,
           "reminder": {
             "state": "fired",
             "version": 1,
-            "fired_at": 1797435239.638861,
-            "acked_at": 1797435239.659512
+            "fired_at": 1797435982.442874,
+            "acked_at": 1797435982.4710805
           }
         }
       ],
       "requests": [
         {
-          "id": "r_5bd5279ad69a",
+          "id": "r_770131a0ab73",
           "state": "applied",
           "referent": "实验报告",
           "new_due": "下周一晚上八点",
-          "resolved_task_id": "t_bc9091acdd03"
+          "resolved_task_id": "t_bcee393936c8"
         },
         {
-          "id": "r_abaa56477c32",
+          "id": "r_a2ba20657a7e",
           "state": "dismissed",
           "referent": "实验报告",
           "new_due": "下周三下午三点",
           "resolved_task_id": null
         },
         {
-          "id": "r_bc5b61a8ff5d",
+          "id": "r_281cf1e169b0",
           "state": "needs_choice",
           "referent": "实验报告",
           "new_due": "下周五上午十点",
@@ -554,7 +572,6 @@
     "待办堆积后 poll 一次性返回全部 pending，没有分页也没有条数上限：本次 40 条 pending → 7536 字节响应（超过固件 TODO_POLL_BUF=6144 会被截断，JSON 解析失败），即使不截断，固件 TODO_MAX_CONFIRM=4 之后的任务也会被静默丢弃；又因为缺少「完成」动作，pending 只增不减，新任务会永远看不到。",
     "提醒投递是 at-most-once 且没有 ack 前的重发：设备在收到响应前掉线，这一条提醒就永久丢失（receiver.py 文档已声明，但设备侧没有补偿机制）。",
     "设备接口没有「完成」动作：receiver 的 ACTIONS 只有 confirm / choose / dismiss_request / ack_reminder，任务确认后永远停在 confirmed，仍会作为改期候选反复出现（本次用直接改存储来模拟「完成」）。",
-    "分片缺失时 finish 只回空 body 的 409，设备无法得知缺哪一片；配合「固件无重传」，任何一片丢失都等于整段会话报废。",
     "云端分片仍是 10 秒（500 帧）× 180 片；1 秒分片（50 帧）被 finish 直接 400 拒绝，验收标准 B4 要求的 FRAMES_PER_SLICE=50 尚未落地。"
   ],
   "commands": [

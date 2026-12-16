@@ -1,41 +1,36 @@
 {
-  "started": "2026-12-16T23:22:33",
+  "started": "2026-12-16T23:46:21",
   "scenarios": {
     "smoke": {
-      "ok": false,
-      "elapsed_s": 3.398,
-      "failed": [
-        "probe.finish_409_no_diagnostic"
-      ],
+      "ok": true,
+      "elapsed_s": 0.828,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/smoke"
     },
     "throttle": {
-      "ok": false,
-      "elapsed_s": 56.17,
-      "failed": [
-        "throttle.too_slow_fails",
-        "throttle.no_partial_slice_file"
-      ],
+      "ok": true,
+      "elapsed_s": 102.843,
+      "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle"
     },
     "disconnect": {
       "ok": true,
-      "elapsed_s": 62.305,
+      "elapsed_s": 62.342,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect"
     },
     "concurrent": {
       "ok": true,
-      "elapsed_s": 0.903,
+      "elapsed_s": 1.099,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent"
     },
     "long-session": {
       "ok": true,
-      "elapsed_s": 3.05,
+      "elapsed_s": 3.189,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/long-session"
     }
   },
-  "ok": false
+  "ok": true
 }
