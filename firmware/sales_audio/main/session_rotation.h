@@ -20,6 +20,10 @@ typedef struct {
 
 void session_turn_init(session_turn_t *turn, uint32_t limit);
 
+// 按录音模式初始化：rotate=false（普通 record）时 limit 置 0，永不轮转；
+// rotate=true（cont=1 常开）时按 limit 轮转。上传任务用这个入口。
+void session_turn_init_mode(session_turn_t *turn, bool rotate, uint32_t limit);
+
 // 再放 upcoming 帧是否会越过边界（越界则调用方先轮转）。
 bool session_turn_must_rotate(const session_turn_t *turn, uint32_t upcoming);
 

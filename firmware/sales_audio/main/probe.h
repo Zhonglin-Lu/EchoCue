@@ -23,6 +23,12 @@ enum {
     UPLOAD_RETRY_ATTEMPTS = 3,
 };
 
+// 会话轮转开关：1 = 只有常开（cont=1）会话按 5 分钟轮转；
+// 0 = 所有会话都轮转（仅调试用）。普通 record 1..1800 始终单会话 180 片。
+#ifndef SESSION_ROTATE_CONTINUOUS_ONLY
+#define SESSION_ROTATE_CONTINUOUS_ONLY 1
+#endif
+
 typedef struct {
     char host[22];  // IPv4:port
     char key[65];

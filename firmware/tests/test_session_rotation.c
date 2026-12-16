@@ -83,12 +83,50 @@ static void test_rollover_keeps_totals(void) {
     assert(session_turn_remaining(&turn) == 400);
 }
 
+// 普通 record 1..1800：整段单会话，180 片 × 500 帧 = 90000 帧也不轮转。
+static void test_normal_recording_never_rotates(void) {
+    session_turn_t turn;
+    session_turn_init_mode(&turn, false, 15000);
+    assert(turn.limit == 0);
+    assert(session_turn_remaining(&turn) == UINT32_MAX);
+
+    for (int slice = 0; slice < 180; ++slice) {
+        assert(!session_turn_must_rotate(&turn, 500));
+        assert(session_turn_commit(&turn, 500));
+    }
+    assert(turn.used == 90000);
+    assert(turn.sessions == 0);
+    // 第 181 片（正常不会发生）也不得触发轮转或拒绝。
+    assert(!session_turn_must_rotate(&turn, 500));
+    assert(session_turn_commit(&turn, 500));
+}
+
+// 常开 cont=1：30 片（15000 帧 = 5 分钟）后必须轮转。
+static void test_continuous_recording_rotates_at_boundary(void) {
+    session_turn_t turn;
+    session_turn_init_mode(&turn, true, 15000);
+    assert(turn.limit == 15000);
+
+    for (int slice = 0; slice < 30; ++slice) {
+        assert(!session_turn_must_rotate(&turn, 500));
+        assert(session_turn_commit(&turn, 500));
+    }
+    assert(session_turn_must_rotate(&turn, 500));
+
+    session_turn_rollover(&turn);
+    assert(turn.sessions == 1);
+    assert(turn.used == 0);
+    assert(!session_turn_must_rotate(&turn, 500));
+}
+
 int main(void) {
     test_exact_boundary();
     test_partial_slice_and_remaining();
     test_oversized_slice();
     test_zero_limit_disables_rotation();
     test_rollover_keeps_totals();
+    test_normal_recording_never_rotates();
+    test_continuous_recording_rotates_at_boundary();
     printf("test_session_rotation: OK\n");
     return 0;
 }

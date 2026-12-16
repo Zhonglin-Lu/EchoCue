@@ -71,9 +71,19 @@ static bool open_slice(esp_http_client_handle_t client, unsigned seq) {
            esp_http_client_open(client, -1) == ESP_OK;
 }
 
+// 只有常开录音才按 5 分钟轮转；普通 record 1..1800 保持单会话 180 片。
+// 需要调试“所有会话都轮转”时，把 SESSION_ROTATE_CONTINUOUS_ONLY 编成 0。
+static bool rotation_enabled(void) {
+#if SESSION_ROTATE_CONTINUOUS_ONLY
+    return probe_session.continuous;
+#else
+    return true;
+#endif
+}
+
 static void start_new_session(void) {
     sequence = 0;
-    session_turn_init(&turn, SESSION_FRAMES);
+    session_turn_init_mode(&turn, rotation_enabled(), SESSION_FRAMES);
 }
 
 // 放弃当前上传会话：采集不停，只换一个 session id 重新开始。
@@ -175,7 +185,13 @@ static void upload_session(void) {
             }
         }
         if (!opened) {
-            // 网络断开时采集继续；缓冲满了由采集侧丢最旧帧并计数。
+            // 普通录音保持改动前的失败语义；只有常开模式才“网络异常不终止采集”。
+            if (!probe_session.continuous) {
+                ESP_LOGE(TAG, "UPLOAD_FAIL reason=open_failed");
+                probe_fail(PROBE_HTTP);
+                break;
+            }
+            // 常开模式：采集继续；缓冲满了由采集侧丢最旧帧并计数。
             if (turn.used || sequence) {
                 abort_session("open_failed", 0);
                 if (atomic_load(&probe_session.capture_done)) break;  // 采集已停，别再无限重试
@@ -211,6 +227,10 @@ static void upload_session(void) {
             esp_http_client_cleanup(client);
             // 10 s 片 = 320 KB，40 KB 缓冲无法重放，只能放弃这一片和整个会话。
             ESP_LOGE(TAG, "SLICE_LOST slice=%u sent=%u reason=write", sequence, in_slice);
+            if (!probe_session.continuous) {
+                probe_fail(PROBE_HTTP);
+                break;
+            }
             abort_session("write_failed", in_slice);
             if (atomic_load(&probe_session.capture_done)) break;
             continue;
@@ -225,6 +245,10 @@ static void upload_session(void) {
         esp_http_client_cleanup(client);
         if (!acked) {
             ESP_LOGE(TAG, "SLICE_LOST slice=%u sent=%u reason=no_204", sequence, in_slice);
+            if (!probe_session.continuous) {
+                probe_fail(PROBE_HTTP);
+                break;
+            }
             abort_session("end_failed", in_slice);
             if (atomic_load(&probe_session.capture_done)) break;
             continue;
@@ -233,6 +257,10 @@ static void upload_session(void) {
         if (!session_turn_commit(&turn, in_slice)) {
             // 理论上被 must_rotate 挡住；真出现说明计数错乱，保守放弃会话。
             ESP_LOGE(TAG, "SESSION_COMMIT_OVERFLOW used=%u add=%u", turn.used, in_slice);
+            if (!probe_session.continuous) {
+                probe_fail(PROBE_HTTP);
+                break;
+            }
             abort_session("commit_overflow", in_slice);
             if (atomic_load(&probe_session.capture_done)) break;
             continue;
@@ -241,7 +269,8 @@ static void upload_session(void) {
         atomic_fetch_add(&probe_session.uploaded, 1);
     }
 
-    if (!finish_session()) {
+    // 普通录音上传失败时保持原语义：不再 finish，界面显示失败。
+    if (atomic_load(&probe_session.error) != PROBE_HTTP && !finish_session()) {
         atomic_fetch_add(&probe_session.session_aborts, 1);
         ESP_LOGW(TAG, "SESSION_ABORT reason=final_finish_failed");
     }

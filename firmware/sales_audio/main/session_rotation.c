@@ -8,6 +8,11 @@ void session_turn_init(session_turn_t *turn, uint32_t limit) {
     turn->total = 0;
 }
 
+void session_turn_init_mode(session_turn_t *turn, bool rotate, uint32_t limit) {
+    // 普通录音保持单会话：limit=0 让 must_rotate 恒为 false、commit 永不拒绝。
+    session_turn_init(turn, rotate ? limit : 0);
+}
+
 uint32_t session_turn_remaining(const session_turn_t *turn) {
     if (!turn) return 0;
     if (turn->limit == 0) return UINT32_MAX;
