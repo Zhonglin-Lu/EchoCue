@@ -1,0 +1,54 @@
+{
+  "scenario": "throttle",
+  "ok": true,
+  "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/throttle",
+  "started": "2026-12-16T22:56:58",
+  "elapsed_s": 36.354,
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
+  },
+  "checks": [
+    {
+      "name": "throttle.under_deadline_204",
+      "ok": true,
+      "detail": "16.003s / HTTP 204"
+    },
+    {
+      "name": "throttle.too_slow_fails",
+      "ok": true,
+      "detail": "慢到超过 20 秒却成功了"
+    },
+    {
+      "name": "throttle.no_partial_slice_file",
+      "ok": true,
+      "detail": [
+        320000
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "name": "throttle.cut_off",
+      "detail": "限速 8000 B/s 上传 320000 字节（理论 40.0s）时，服务端在约 20.241s 处断开，客户端得到 slice 1: HTTP 400 after 1 attempts (BrokenPipeError: [Errno 32] Broken pipe)"
+    }
+  ],
+  "metrics": {
+    "fast_slice": {
+      "bps": 20000,
+      "seconds": 16.003,
+      "status": 204
+    },
+    "slow_slice": {
+      "bps": 8000,
+      "seconds": 20.241,
+      "error": "slice 1: HTTP 400 after 1 attempts (BrokenPipeError: [Errno 32] Broken pipe)"
+    }
+  },
+  "findings": [
+    "read_slice 的 20 秒硬超时与分片大小无关：一片 320KB 需要持续 >16KB/s 才来得及，慢网下服务端回 400 并关连接（客户端只能看到断链），整片作废且没有 408/重试提示。S4 把分片降到 1 秒后该问题才会缓解。"
+  ],
+  "commands": [
+    "python3 -m tools.badge_sim.cli throttle"
+  ]
+}

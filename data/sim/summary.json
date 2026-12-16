@@ -1,0 +1,36 @@
+{
+  "started": "2026-12-16T22:56:57",
+  "scenarios": {
+    "smoke": {
+      "ok": true,
+      "elapsed_s": 0.621,
+      "failed": [],
+      "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/smoke"
+    },
+    "throttle": {
+      "ok": true,
+      "elapsed_s": 36.354,
+      "failed": [],
+      "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/throttle"
+    },
+    "disconnect": {
+      "ok": true,
+      "elapsed_s": 62.238,
+      "failed": [],
+      "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/disconnect"
+    },
+    "concurrent": {
+      "ok": true,
+      "elapsed_s": 1.378,
+      "failed": [],
+      "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/concurrent"
+    },
+    "long-session": {
+      "ok": true,
+      "elapsed_s": 3.377,
+      "failed": [],
+      "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/long-session"
+    }
+  },
+  "ok": true
+}

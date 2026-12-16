@@ -1,0 +1,241 @@
+{
+  "scenario": "concurrent",
+  "ok": true,
+  "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/concurrent",
+  "started": "2026-12-16T22:58:36",
+  "elapsed_s": 1.378,
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
+  },
+  "checks": [
+    {
+      "name": "concurrent.uploads_ok",
+      "ok": true,
+      "detail": {
+        "b3ff48": 0,
+        "eb23f4": 0
+      }
+    },
+    {
+      "name": "concurrent.finish_all_204",
+      "ok": true,
+      "detail": {
+        "cef1b6/b3ff48": 204,
+        "9d1ace/eb23f4": 204
+      }
+    },
+    {
+      "name": "concurrent.asr_exit_0",
+      "ok": true,
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/concurrent/9d1ace09faed/eb23f47c94a04bf06f465720/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/concurrent/cef1b6105967/b3ff488f72ee633d7e19dfe1/transcript.json (0.0 s)"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.wav_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/concurrent/cef1b6105967/b3ff488f72ee633d7e19dfe1.wav"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.wav_params",
+      "ok": true,
+      "detail": "channels=1 sample_bytes=2 rate=16000"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.wav_frames",
+      "ok": true,
+      "detail": "落盘 9600000 采样帧，期望 9600000（30000 协议帧 × 320）"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.wav_duration",
+      "ok": true,
+      "detail": "600.0 s vs 600.0 s"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.wav_digest",
+      "ok": true,
+      "detail": "内容哈希 adc4f0851d84110e 与上传字节不符"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.pcm_parts",
+      "ok": true,
+      "detail": "分片文件 60 个，期望 60 个"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.no_temp_files",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.job_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/concurrent/cef1b6105967/b3ff488f72ee633d7e19dfe1"
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.job_fields",
+      "ok": true,
+      "detail": {
+        "frames": 30000,
+        "slices": 60,
+        "seconds": 600.0
+      }
+    },
+    {
+      "name": "unit_cef1b6/b3ff48.job_status",
+      "ok": true,
+      "detail": "status=done，期望 done"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.wav_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/concurrent/9d1ace09faed/eb23f47c94a04bf06f465720.wav"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.wav_params",
+      "ok": true,
+      "detail": "channels=1 sample_bytes=2 rate=16000"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.wav_frames",
+      "ok": true,
+      "detail": "落盘 9600000 采样帧，期望 9600000（30000 协议帧 × 320）"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.wav_duration",
+      "ok": true,
+      "detail": "600.0 s vs 600.0 s"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.wav_digest",
+      "ok": true,
+      "detail": "内容哈希 052e85c47d2b2cee 与上传字节不符"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.pcm_parts",
+      "ok": true,
+      "detail": "分片文件 60 个，期望 60 个"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.no_temp_files",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.job_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/concurrent/9d1ace09faed/eb23f47c94a04bf06f465720"
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.job_fields",
+      "ok": true,
+      "detail": {
+        "frames": 30000,
+        "slices": 60,
+        "seconds": 600.0
+      }
+    },
+    {
+      "name": "unit_9d1ace/eb23f4.job_status",
+      "ok": true,
+      "detail": "status=done，期望 done"
+    },
+    {
+      "name": "device_cef1b6.sessions_isolated",
+      "ok": true,
+      "detail": {
+        "expected": [
+          "b3ff488f72ee633d7e19dfe1.wav"
+        ],
+        "actual": [
+          "b3ff488f72ee633d7e19dfe1.wav"
+        ]
+      }
+    },
+    {
+      "name": "device_9d1ace.sessions_isolated",
+      "ok": true,
+      "detail": {
+        "expected": [
+          "eb23f47c94a04bf06f465720.wav"
+        ],
+        "actual": [
+          "eb23f47c94a04bf06f465720.wav"
+        ]
+      }
+    },
+    {
+      "name": "concurrent.distinct_audio",
+      "ok": true,
+      "detail": "每个会话的音频内容哈希都不同，未串流"
+    }
+  ],
+  "observations": [
+    {
+      "name": "concurrent.finish_seconds",
+      "detail": {
+        "cef1b6/b3ff48": 0.066,
+        "9d1ace/eb23f4": 0.135
+      }
+    }
+  ],
+  "metrics": {
+    "poll_baseline_s": 0.0007,
+    "upload": {
+      "cef1b6/b3ff48": {
+        "slices": 60,
+        "bytes": 19200000,
+        "elapsed": 0.941,
+        "retry_count": 0
+      },
+      "9d1ace/eb23f4": {
+        "slices": 60,
+        "bytes": 19200000,
+        "elapsed": 0.882,
+        "retry_count": 0
+      }
+    },
+    "finish": {
+      "cef1b6/b3ff48": {
+        "status": 204,
+        "seconds": 0.066
+      },
+      "9d1ace/eb23f4": {
+        "status": 204,
+        "seconds": 0.135
+      }
+    },
+    "poll_during_finish": {
+      "samples": 2,
+      "failures": 0,
+      "max_s": 0.1295,
+      "p95_s": 0.1295,
+      "median_s": 0.0012
+    },
+    "asr": {
+      "command": [
+        "/usr/bin/python3",
+        "/workspace/EchoCue-djbx1xla/cloud/asr_worker.py",
+        "--data",
+        "/workspace/EchoCue-djbx1xla/data/sim/concurrent",
+        "--backend",
+        "stub",
+        "--once"
+      ],
+      "returncode": 0,
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/concurrent/9d1ace09faed/eb23f47c94a04bf06f465720/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/concurrent/cef1b6105967/b3ff488f72ee633d7e19dfe1/transcript.json (0.0 s)",
+      "stderr": ""
+    },
+    "finish_serialization": {
+      "sorted_seconds": [
+        0.066,
+        0.135
+      ],
+      "poll_max_s": 0.1295
+    }
+  },
+  "findings": [
+    "多路会话同时 finish 时被 receiver 的全局锁串行化：2 路 finish 耗时 [0.066, 0.135]（后完成的≈前面几段拼接时间之和），期间第三方 poll 最大延迟 0.1295s。"
+  ],
+  "commands": [
+    "python3 -m tools.badge_sim.cli concurrent"
+  ]
+}
