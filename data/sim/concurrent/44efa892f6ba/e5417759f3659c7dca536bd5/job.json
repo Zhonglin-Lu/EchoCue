@@ -1,0 +1,13 @@
+{
+  "device": "44efa892f6ba",
+  "session": "e5417759f3659c7dca536bd5",
+  "wav": "e5417759f3659c7dca536bd5.wav",
+  "frames": 30000,
+  "seconds": 600.0,
+  "slices": 60,
+  "status": "done",
+  "attempts": 0,
+  "created": 1797435659.1447864,
+  "started": 1797435659.2671146,
+  "finished": 1797435659.2678382
+}

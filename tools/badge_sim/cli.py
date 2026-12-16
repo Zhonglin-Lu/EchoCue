@@ -36,7 +36,16 @@ def build_parser():
     parser.add_argument("--retry-window", type=float, default=90.0,
                         help="断网场景的重传时间窗（秒），默认 90")
     parser.add_argument("--fast-bps", type=int, default=20000, help="限流场景第一片速率 B/s")
-    parser.add_argument("--slow-bps", type=int, default=8000, help="限流场景第二片速率 B/s")
+    parser.add_argument("--slow-bps", type=int, default=8000,
+                        help="限流场景第二片速率 B/s（320 KB 约 40 s，应在预算内成功）")
+    parser.add_argument("--over-budget-bps", type=int, default=1000,
+                        help="限流场景第三片速率 B/s（320 KB 需 320 s，必须被切断）")
+    parser.add_argument("--slice-timeout", type=float, default=300.0,
+                        help="客户端单请求 socket 超时，默认 300 s")
+    parser.add_argument("--max-wait", type=float, default=150.0,
+                        help="超预算分片允许的最长等待，默认 150 s（deadline 上限 120 s）")
+    parser.add_argument("--poll-budget-ms", type=float, default=5.0,
+                        help="finish 期间 poll 最大延迟预算（毫秒），默认 5")
     parser.add_argument("--keep-pcm", action="store_true",
                         help="校验后保留 *.pcm 分片（默认删除以省空间）")
     parser.add_argument("--json-out", default=None, help="额外把结果写到该文件")

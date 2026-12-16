@@ -2,8 +2,8 @@
   "scenario": "disconnect",
   "ok": true,
   "run_dir": "/workspace/EchoCue-djbx1xla/data/sim/disconnect",
-  "started": "2026-12-16T22:57:34",
-  "elapsed_s": 62.238,
+  "started": "2026-12-16T23:39:55",
+  "elapsed_s": 62.236,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -22,7 +22,7 @@
     {
       "name": "disconnect.poll_failed_during_outage",
       "ok": true,
-      "detail": "59/62 次 poll 失败"
+      "detail": "60/62 次 poll 失败"
     },
     {
       "name": "disconnect.finish_204_after_resume",
@@ -32,12 +32,12 @@
     {
       "name": "disconnect.asr_exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/disconnect/e76423162a15/de8fd3b9d47109201b1aa5ce/transcript.json (0.0 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/disconnect/0c70b0e5f59b/79c09f780da2d2ab63636a48/transcript.json (0.0 s)"
     },
     {
       "name": "disconnect.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-djbx1xla/data/sim/disconnect/e76423162a15/de8fd3b9d47109201b1aa5ce.wav"
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/disconnect/0c70b0e5f59b/79c09f780da2d2ab63636a48.wav"
     },
     {
       "name": "disconnect.wav_params",
@@ -57,7 +57,7 @@
     {
       "name": "disconnect.wav_digest",
       "ok": true,
-      "detail": "内容哈希 6d538cf0570b458f 与上传字节不符"
+      "detail": "内容哈希 caed53bc6e2907a6 与上传字节不符"
     },
     {
       "name": "disconnect.pcm_parts",
@@ -72,7 +72,7 @@
     {
       "name": "disconnect.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-djbx1xla/data/sim/disconnect/e76423162a15/de8fd3b9d47109201b1aa5ce"
+      "detail": "/workspace/EchoCue-djbx1xla/data/sim/disconnect/0c70b0e5f59b/79c09f780da2d2ab63636a48"
     },
     {
       "name": "disconnect.job_fields",
@@ -121,21 +121,21 @@
       "frames": 6000,
       "slices": 12,
       "bytes": 3840000,
-      "elapsed": 61.597,
+      "elapsed": 61.773,
       "retry_count": 32
     },
     "outage": {
       "configured_s": 60.0,
       "attempts_failed": 32,
       "failed_slice": 5,
-      "first_failure": 1797433054.798,
-      "slice_recovered": 1797433116.322,
-      "observed_outage_s": 61.524,
-      "wall_seconds": 61.598
+      "first_failure": 1797435595.659,
+      "slice_recovered": 1797435657.181,
+      "observed_outage_s": 61.522,
+      "wall_seconds": 61.773
     },
     "poll_timeline": {
       "samples": 62,
-      "failures": 59
+      "failures": 60
     },
     "asr": {
       "command": [
@@ -148,7 +148,7 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/disconnect/e76423162a15/de8fd3b9d47109201b1aa5ce/transcript.json (0.0 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-djbx1xla/data/sim/disconnect/0c70b0e5f59b/79c09f780da2d2ab63636a48/transcript.json (0.0 s)",
       "stderr": ""
     },
     "retry_events": [
@@ -156,28 +156,28 @@
         "kind": "upload_error",
         "seq": 5,
         "attempt": 1,
-        "at": 1797433054.798,
+        "at": 1797435595.659,
         "error": "UploadDropped: link dropped after 1664000 bytes (slice-in-flight had sent 64000 bytes)"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 2,
-        "at": 1797433055.298,
+        "at": 1797435596.159,
         "error": "NetworkDown: simulated blackout: no route"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 3,
-        "at": 1797433056.299,
+        "at": 1797435597.16,
         "error": "NetworkDown: simulated blackout: no route"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 4,
-        "at": 1797433058.299,
+        "at": 1797435599.16,
         "error": "NetworkDown: simulated blackout: no route"
       }
     ]

@@ -154,9 +154,24 @@ def protocol_probes(report, server):
 
     report.check("probe.slice_0_ok", probe.upload_slice(0, 500)["status"] == 204, "HTTP 204")
     missing = probe.finish(2, 1000)
-    report.check("probe.finish_missing_slice_409", missing.status == 409, f"HTTP {missing.status}")
-    report.check("probe.finish_409_no_diagnostic", missing.body == b"",
-                 f"409 响应体为空 body={missing.body!r}，设备无法知道缺哪一片")
+    # 依据：finish 缺片改为 409 + JSON 诊断（missing / invalid / unexpected / expected）。
+    # 旧固件只读状态码也必须能判定失败，所以状态码检查单独保留。
+    report.check("probe.finish_409_status_only_legacy", missing.status == 409,
+                 f"HTTP {missing.status}（旧固件忽略 body，只看状态码）")
+    diagnostic = missing.json()
+    report.check("probe.finish_409_body_parseable",
+                 isinstance(diagnostic, dict) and bool(diagnostic),
+                 f"body={missing.body[:200]!r}")
+    fields = diagnostic if isinstance(diagnostic, dict) else {}
+    report.check("probe.finish_409_missing_list", fields.get("missing") == [1],
+                 f"missing={fields.get('missing')!r}，期望 [1]：已传 000，声明 2 片，缺 001")
+    report.check("probe.finish_409_schema",
+                 {"missing", "invalid", "unexpected", "expected"} <= set(fields)
+                 and fields.get("invalid") == [] and fields.get("unexpected") == [],
+                 f"keys={sorted(fields)} invalid={fields.get('invalid')!r} "
+                 f"unexpected={fields.get('unexpected')!r} expected={fields.get('expected')!r}")
+    report.observe("probe.finish_409_body",
+                   f"HTTP 409 body={missing.body.decode('utf-8', 'replace')}")
 
     alt = bytearray(protocol.slice_payload(probe.device, probe.session, 0, 500))
     alt[32] ^= 0xFF
@@ -271,8 +286,9 @@ def smoke(args):
         report.finding("设备接口没有「完成」动作：receiver 的 ACTIONS 只有 confirm / choose / "
                        "dismiss_request / ack_reminder，任务确认后永远停在 confirmed，"
                        "仍会作为改期候选反复出现（本次用直接改存储来模拟「完成」）。")
-        report.finding("分片缺失时 finish 只回空 body 的 409，设备无法得知缺哪一片；"
-                       "配合「固件无重传」，任何一片丢失都等于整段会话报废。")
+        report.observe("finish.409_contract",
+                       "缺片时 finish 回 409 + JSON（missing/invalid/unexpected/expected）；"
+                       "设备可只补传 missing 的片，旧固件忽略 body 仍按状态码失败")
         report.finding("云端分片仍是 10 秒（500 帧）× 180 片；1 秒分片（50 帧）被 finish 直接 400 拒绝，"
                        "验收标准 B4 要求的 FRAMES_PER_SLICE=50 尚未落地。")
 
@@ -656,16 +672,25 @@ def concurrent(args):
                 for part in (Path(server.output) / unit.device / unit.session).glob("*.pcm"):
                     part.unlink()
 
-        pair = sorted(item["seconds"] for item in finishes.values())
-        report.note("finish_serialization", {"sorted_seconds": pair,
-                                             "poll_max_s": max(latencies) if latencies else None})
-        report.finding("多路会话同时 finish 时被 receiver 的全局锁串行化："
-                       f"{len(units)} 路 finish 耗时 {pair}"
-                       f"（后完成的≈前面几段拼接时间之和），期间第三方 poll 最大延迟 "
-                       f"{max(latencies) if latencies else 'n/a'}s。")
+        # 依据：finish 期间第三方设备 poll 的最大延迟 < 5 ms 即视为不互相阻塞；
+        # 只看实测指标，不再对「是否串行化」下结论。
+        max_ms = round(max(latencies) * 1000, 2) if latencies else None
+        report.note("finish_times", {label(unit): (finishes.get(unit.session) or {}).get("seconds")
+                                     for unit in units})
+        report.note("poll_latency", {"budget_ms": args.poll_budget_ms,
+                                     "max_ms": max_ms,
+                                     "kinds": len(latencies),
+                                     "baseline_ms": round(
+                                         (report.data["metrics"].get("poll_baseline_s") or 0) * 1000, 2)})
+        report.check("concurrent.poll_latency_under_budget",
+                     max_ms is not None and max_ms < args.poll_budget_ms,
+                     f"finish 期间 poll 最大 {max_ms} ms，阈值 {args.poll_budget_ms} ms")
         report.observe("concurrent.finish_seconds",
                        {label(unit): (finishes.get(unit.session) or {}).get("seconds")
                         for unit in units})
+        if max_ms is None or max_ms >= args.poll_budget_ms:
+            report.finding(f"finish 期间第三方 poll 最大 {max_ms} ms，超过 {args.poll_budget_ms} ms "
+                           "预算：finish 与 poll 仍在互相阻塞。")
     return report.save()
 
 
@@ -673,6 +698,12 @@ def concurrent(args):
 
 
 def throttle(args):
+    """慢网预算：deadline 已按分片字节数换算（20 秒下限 / 120 秒上限）。
+
+    依据（设计约定）：deadline = clamp(320000 B / 最低速率, 20 s, 120 s)。
+    因此 20 KB/s（16 s）与 8 KB/s（40 s）都必须在预算内成功；
+    1 KB/s（需要 320 s）远超 120 秒上限，必须失败——否则等于超时保护被关掉了。
+    """
     report = Report("throttle", prepare_run_dir("throttle", args.run_dir))
     report.command("python3 -m tools.badge_sim.cli throttle")
     log(f"[throttle] run_dir={report.data['run_dir']}")
@@ -680,35 +711,62 @@ def throttle(args):
         badge = Badge(server.host, server.port, server.key,
                       faults=FaultProfile(throttle_bps=args.fast_bps))
         began = time.monotonic()
-        record = badge.upload_slice(0, 500)
+        record = badge.upload_slice(0, 500, timeout=args.slice_timeout)
         elapsed = round(time.monotonic() - began, 3)
         report.note("fast_slice", {"bps": args.fast_bps, "seconds": elapsed,
                                    "status": record["status"]})
-        report.check("throttle.under_deadline_204",
+        report.check("throttle.fast_slice_204",
                      record["status"] == 204 and elapsed < 20,
                      f"{elapsed}s / HTTP {record['status']}")
 
+        # 约 40 秒的慢片：仍在换算后的 deadline 内，必须成功
         badge.faults.throttle_bps = args.slow_bps
         began = time.monotonic()
         error = None
         try:
-            badge.upload_slice(1, 500)
+            record = badge.upload_slice(1, 500, timeout=args.slice_timeout)
+        except UploadError as failure:
+            record, error = None, str(failure)
+        elapsed = round(time.monotonic() - began, 3)
+        report.note("slow_slice", {"bps": args.slow_bps, "seconds": elapsed,
+                                   "status": (record or {}).get("status"), "error": error})
+        report.check("throttle.slow_slice_204",
+                     error is None and record is not None and record["status"] == 204,
+                     f"{elapsed}s，理论 {320000 / args.slow_bps:.1f}s，error={error}")
+        report.check("throttle.slow_slice_within_budget",
+                     error is None and 30 <= elapsed <= 70,
+                     f"实测 {elapsed}s（8 KB/s × 320 KB 理论 40 s）")
+
+        # 远超上限的极慢片：320000/1000 = 320 s > 120 s 上限，必须被切断
+        badge.faults.throttle_bps = args.over_budget_bps
+        began = time.monotonic()
+        error = None
+        try:
+            badge.upload_slice(2, 500, timeout=args.slice_timeout)
         except UploadError as failure:
             error = str(failure)
         elapsed = round(time.monotonic() - began, 3)
-        report.note("slow_slice", {"bps": args.slow_bps, "seconds": elapsed, "error": error})
+        report.note("over_budget_slice", {"bps": args.over_budget_bps, "seconds": elapsed,
+                                          "error": error})
+        report.check("throttle.over_budget_still_fails", error is not None,
+                     f"{elapsed}s 后仍成功，超时保护失效")
+        report.check("throttle.over_budget_cut_before_cap",
+                     error is not None and elapsed <= args.max_wait,
+                     f"实测 {elapsed}s，上限 {args.max_wait}s")
+
         facts = verify.session_facts(server.output, badge.device, badge.session)
-        report.check("throttle.too_slow_fails", error is not None, "慢到超过 20 秒却成功了")
         report.check("throttle.no_partial_slice_file",
                      sorted(p.stem for p in (Path(facts["session_dir"]).glob("*.pcm")))
-                     == ["000"], facts["pcm_sizes"])
-        report.observe("throttle.cut_off",
-                       f"限速 {args.slow_bps} B/s 上传 320000 字节（理论 "
-                       f"{320000 / args.slow_bps:.1f}s）时，服务端在约 {elapsed}s 处断开，"
-                       f"客户端得到 {error}")
-        report.finding("read_slice 的 20 秒硬超时与分片大小无关：一片 320KB 需要持续 "
-                       ">16KB/s 才来得及，慢网下服务端回 400 并关连接（客户端只能看到断链），"
-                       "整片作废且没有 408/重试提示。S4 把分片降到 1 秒后该问题才会缓解。")
+                     == ["000", "001"],
+                     f"已落盘 {[p.name for p in Path(facts['session_dir']).glob('*.pcm')]}")
+        report.observe("throttle.budget",
+                       f"{args.fast_bps} B/s → {report.data['metrics']['fast_slice']['seconds']}s；"
+                       f"{args.slow_bps} B/s → "
+                       f"{report.data['metrics']['slow_slice']['seconds']}s；"
+                       f"{args.over_budget_bps} B/s → {elapsed}s 后失败")
+        if error is not None:
+            report.finding("极慢分片（需要 320 秒却只有 120 秒预算）被切断且不留半成品，"
+                           f"客户端得到 {error}；说明超时保护仍在，慢网成功靠的是按大小换算的预算。")
     return report.save()
 
 
