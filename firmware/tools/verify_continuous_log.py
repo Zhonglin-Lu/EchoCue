@@ -121,6 +121,17 @@ def check_slice_margin(entries, max_ms):
     return [("上行余量: SLICE_DONE 中位数/p95", status, detail)]
 
 
+def check_zero_frame_slices(entries):
+    slices = [e for e in entries if e.msg.startswith("SLICE_DONE ")]
+    if not slices:
+        return [("片记录: 无 0 帧分片", BLOCKED, "日志中没有 SLICE_DONE，无法核对")]
+    zero = [e for e in slices if e.fields.get("frames") == "0"]
+    if zero:
+        return [("片记录: 无 0 帧分片", FAIL,
+                 f"出现 {len(zero)} 条 frames=0（例如 {zero[0].msg[:70]}），服务器会拒收")]
+    return [("片记录: 无 0 帧分片", PASS, f"{len(slices)} 条 SLICE_DONE，均至少 1 帧")]
+
+
 def check_record(entries):
     checks = []
     starts = [e for e in entries if e.msg.startswith("SESSION_START ")]
@@ -172,6 +183,15 @@ def check_record(entries):
     checks.append(("record 1800: frames/slices/error", PASS if ok else FAIL,
                    f"frames={frames}, slices={slices}, error={error}"
                    + ("" if ok else "（应为 90000/180/none）")))
+
+    logged = [e for e in entries if e.msg.startswith("SLICE_DONE ")]
+    if not logged:
+        checks.append(("record 1800: 片记录数 = finish count", BLOCKED,
+                       "日志中没有 SLICE_DONE，无法核对片数"))
+    elif slices is not None and slices.isdigit():
+        same = len(logged) == int(slices)
+        checks.append(("record 1800: 片记录数 = finish count", PASS if same else FAIL,
+                       f"SLICE_DONE {len(logged)} 条，finish slices={slices}"))
     return checks
 
 
@@ -265,6 +285,8 @@ def main():
     for name, status, detail in check_memory(entries, args.largest_min_bytes):
         report.add(name, status, detail)
     for name, status, detail in check_slice_margin(entries, args.slice_max_ms):
+        report.add(name, status, detail)
+    for name, status, detail in check_zero_frame_slices(entries):
         report.add(name, status, detail)
 
     has_record = any(e.msg.startswith("SESSION_START ") and e.fields.get("continuous") == "0"

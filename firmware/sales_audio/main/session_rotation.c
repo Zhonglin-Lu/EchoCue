@@ -27,10 +27,23 @@ bool session_turn_must_rotate(const session_turn_t *turn, uint32_t upcoming) {
 
 bool session_turn_commit(session_turn_t *turn, uint32_t frames) {
     if (!turn) return false;
+    // 0 帧片不计入会话：它不能出现在 finish 的 count 里。
+    if (frames == 0) return false;
     if (turn->limit != 0 && frames > session_turn_remaining(turn)) return false;
     turn->used += frames;
     turn->total += frames;
     return true;
+}
+
+session_finish_t session_finish_plan(uint32_t slices, uint32_t frames,
+                                     uint32_t slice_frames) {
+    session_finish_t plan = { slices, frames, false };
+    if (slices == 0 || frames == 0 || slice_frames == 0) return plan;
+    if (frames <= slices * slice_frames &&
+        frames > (slices - 1) * slice_frames) {
+        plan.valid = true;
+    }
+    return plan;
 }
 
 void session_turn_rollover(session_turn_t *turn) {

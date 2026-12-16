@@ -27,8 +27,19 @@ void session_turn_init_mode(session_turn_t *turn, bool rotate, uint32_t limit);
 // 再放 upcoming 帧是否会越过边界（越界则调用方先轮转）。
 bool session_turn_must_rotate(const session_turn_t *turn, uint32_t upcoming);
 
-// 提交 frames 帧。超过 limit 则拒绝（返回 false，状态不变）。
+// 提交 frames 帧。超过 limit 或 frames == 0（空片）则拒绝（返回 false，状态不变）。
 bool session_turn_commit(session_turn_t *turn, uint32_t frames);
+
+// finish 参数：服务器要求 (count-1)*slice < frames <= count*slice，
+// 即每个被计数的片至少 1 帧。空会话/误计空片时 valid=false，调用方不得发 finish。
+typedef struct {
+    uint32_t count;
+    uint32_t frames;
+    bool valid;
+} session_finish_t;
+
+session_finish_t session_finish_plan(uint32_t slices, uint32_t frames,
+                                     uint32_t slice_frames);
 
 // 当前会话结束：sessions++、used 归零，total 保留。
 void session_turn_rollover(session_turn_t *turn);

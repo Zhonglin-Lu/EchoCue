@@ -106,10 +106,18 @@ static void abort_session(const char *reason, unsigned slice_frames) {
 
 // 结束当前会话（正常 5 分钟边界与采集结束共用）。失败重试 3 次。
 static bool finish_session(void) {
-    if (turn.used == 0) return true;  // 空会话不需要 finish
+    if (sequence == 0 && turn.used == 0) return true;  // 空会话不需要 finish
+
+    // 只声明至少 1 帧的片；空片若被误计入 count，服务器会以 400/409 拒收。
+    session_finish_t plan = session_finish_plan(sequence, turn.used, FRAMES_PER_SLICE);
+    if (!plan.valid) {
+        ESP_LOGE(TAG, "FINISH_SKIP reason=invalid_plan count=%u frames=%u",
+                 sequence, turn.used);
+        return false;
+    }
 
     char suffix[48];
-    snprintf(suffix, sizeof(suffix), "finish/%u/%u", sequence, turn.used);
+    snprintf(suffix, sizeof(suffix), "finish/%u/%u", plan.count, plan.frames);
 
     for (unsigned attempt = 0; attempt <= UPLOAD_RETRY_ATTEMPTS; ++attempt) {
         if (attempt > 0) {
@@ -136,13 +144,13 @@ static bool finish_session(void) {
         }
         esp_http_client_cleanup(client);
         if (ok) {
-            ESP_LOGI(TAG, "FINISH_OK session=%s slices=%u frames=%u", session, sequence,
-                     turn.used);
+            ESP_LOGI(TAG, "FINISH_OK session=%s slices=%u frames=%u", session, plan.count,
+                     plan.frames);
             return true;
         }
     }
 
-    ESP_LOGE(TAG, "FINISH_FAIL slices=%u frames=%u", sequence, turn.used);
+    ESP_LOGE(TAG, "FINISH_FAIL slices=%u frames=%u", plan.count, plan.frames);
     return false;
 }
 
@@ -255,7 +263,10 @@ static void upload_session(void) {
             continue;
         }
 
-        if (in_slice == 0) {  // 采集恰好在此刻结束
+        if (in_slice == 0) {
+            // 正好停在片边界：这个请求一帧都没有，不能计入 finish 的 count。
+            // 不发终止块，直接关闭；否则服务端会多出一个 0 字节分片。
+            ESP_LOGI(TAG, "SLICE_EMPTY slice=%u skipped", sequence);
             esp_http_client_cleanup(client);
             break;
         }

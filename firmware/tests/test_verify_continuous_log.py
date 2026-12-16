@@ -24,7 +24,8 @@ def status(kind, ts, frames, slices, heap=60000, largest=38000, ring=0,
     )
 
 
-def record_log(rotation=False, slices=180, largest=38000, slice_ms=None):
+def record_log(rotation=False, slices=180, largest=38000, slice_ms=None,
+               slice_count=None, zero_frame=False):
     lines = [
         "I (1000) audio_probe: SESSION_START continuous=0 seconds=1800",
         status("START", 1000, 0, 0, largest=largest),
@@ -32,10 +33,12 @@ def record_log(rotation=False, slices=180, largest=38000, slice_ms=None):
     ]
     if rotation:
         lines.append("I (1200000) audio_upload: SESSION_ROTATE id=dead reason=boundary")
-    if slice_ms:
-        for i, ms in enumerate(slice_ms):
-            lines.append(f"I ({200000 + i * 20000}) audio_upload: "
-                         f"SLICE_DONE slice={i} frames=500 ms={ms}")
+    n = slices if slice_count is None else slice_count
+    for i in range(n):
+        frames = 0 if (zero_frame and i == 0) else 500
+        ms = slice_ms[i] if slice_ms and i < len(slice_ms) else 1200
+        lines.append(f"I ({1000 + i * 10000}) audio_upload: "
+                     f"SLICE_DONE slice={i} frames={frames} ms={ms}")
     lines.append(status("SAVED", 1800000, 90000, slices))
     return "\n".join(lines) + "\n"
 
@@ -80,12 +83,19 @@ def expect(name, cond, detail=""):
 def main():
     print("test_verify_continuous_log:")
 
-    code, out = run(record_log(slice_ms=[1200] * 10), "--scenario", "record")
+    code, out = run(record_log(), "--scenario", "record")
     expect("record 通过", code == 0 and "结论: 通过" in out, f"code={code}\n{out}")
     expect("record 单会话", "[PASS   ]" in out and "90000" in out)
+    expect("record 片数一致", "片记录数 = finish count" in out and "180 条" in out)
 
     code, out = run(record_log(rotation=True, slices=179), "--scenario", "record")
     expect("record 轮转/片数失败", code == 1 and "全程无轮转" in out, f"code={code}\n{out}")
+
+    code, out = run(record_log(zero_frame=True), "--scenario", "record")
+    expect("0 帧分片失败", code == 1 and "frames=0" in out, f"code={code}\n{out}")
+
+    code, out = run(record_log(slice_count=179), "--scenario", "record")
+    expect("片记录数不符失败", code == 1 and "SLICE_DONE 179 条" in out, f"code={code}\n{out}")
 
     code, out = run(cont_log(slice_ms=[1500] * 10), "--scenario", "cont")
     expect("cont 通过", code == 0 and "轮转间隔" in out, f"code={code}\n{out}")
@@ -95,10 +105,10 @@ def main():
     expect("cont 间隔/FAIL 失败", code == 1 and "偏离" in out and "全程无 FAIL" in out,
            f"code={code}\n{out}")
 
-    code, out = run(record_log(slice_ms=[1000] * 9 + [8000]), "--scenario", "record")
+    code, out = run(cont_log(slice_ms=[1000] * 9 + [8000]), "--scenario", "cont")
     expect("p95 超 5000 失败", code == 1 and "余量不足" in out, f"code={code}\n{out}")
 
-    code, out = run(record_log(largest=15000, slice_ms=[1000] * 10), "--scenario", "record")
+    code, out = run(record_log(largest=15000), "--scenario", "record")
     expect("内存不足失败", code == 1 and "最大连续块不足" in out, f"code={code}\n{out}")
 
     code, out = run(cont_log(), "--scenario", "cont")

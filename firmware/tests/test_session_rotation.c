@@ -119,6 +119,51 @@ static void test_continuous_recording_rotates_at_boundary(void) {
     assert(!session_turn_must_rotate(&turn, 500));
 }
 
+// 停止时机 1：正好停在 500 帧片边界，finish 只声明已提交的 30 片。
+static void test_finish_plan_stop_at_boundary(void) {
+    session_turn_t turn;
+    session_turn_init_mode(&turn, false, 15000);
+    for (int slice = 0; slice < 30; ++slice) assert(session_turn_commit(&turn, 500));
+
+    session_finish_t plan = session_finish_plan(30, turn.used, 500);
+    assert(plan.valid);
+    assert(plan.count == 30);
+    assert(plan.frames == 15000);
+    // 服务器契约：最后一个片至少 1 帧。
+    assert(plan.frames > (plan.count - 1) * 500);
+    assert(plan.frames <= plan.count * 500);
+}
+
+// 停止时机 2：停在片中间，最后一个片 237 帧，count 必须把它算进去。
+static void test_finish_plan_stop_mid_slice(void) {
+    session_turn_t turn;
+    session_turn_init_mode(&turn, false, 15000);
+    for (int slice = 0; slice < 30; ++slice) assert(session_turn_commit(&turn, 500));
+    assert(session_turn_commit(&turn, 237));
+
+    session_finish_t plan = session_finish_plan(31, turn.used, 500);
+    assert(plan.valid);
+    assert(plan.count == 31);
+    assert(plan.frames == 15237);
+}
+
+// 0 帧片不得计入 count：空会话、误计空片、0 帧提交都必须被挡住。
+static void test_finish_plan_rejects_zero_frame_slice(void) {
+    assert(!session_finish_plan(0, 0, 500).valid);
+    assert(!session_finish_plan(1, 0, 500).valid);
+    // 31 片却只有 15000 帧 = 第 31 片是 0 帧，服务器会 400/409。
+    assert(!session_finish_plan(31, 15000, 500).valid);
+
+    // 180 片普通录音的合法边界不受影响。
+    session_finish_t full = session_finish_plan(180, 90000, 500);
+    assert(full.valid && full.count == 180 && full.frames == 90000);
+
+    session_turn_t turn;
+    session_turn_init(&turn, 15000);
+    assert(!session_turn_commit(&turn, 0));
+    assert(turn.used == 0 && turn.total == 0);
+}
+
 int main(void) {
     test_exact_boundary();
     test_partial_slice_and_remaining();
@@ -127,6 +172,9 @@ int main(void) {
     test_rollover_keeps_totals();
     test_normal_recording_never_rotates();
     test_continuous_recording_rotates_at_boundary();
+    test_finish_plan_stop_at_boundary();
+    test_finish_plan_stop_mid_slice();
+    test_finish_plan_rejects_zero_frame_slice();
     printf("test_session_rotation: OK\n");
     return 0;
 }
