@@ -116,10 +116,12 @@ def apply_reschedule(root, device, task_id, new_due, new_due_at):
     return None
 
 
-def due_reminders(root, device, now=None):
-    """到点提醒轮询：返回到点且尚未提醒的待办，返回前就记为已提醒（at-most-once）。
+def due_reminders(root, device, now=None, mark=True):
+    """到点提醒轮询：返回到点且尚未提醒的待办。
 
-    版本对不上的提醒记录（基于旧 due）一律不投递；只有 due 再次变化才会重新武装。
+    mark=True（默认）在返回前记为已提醒，保持原有 at-most-once 语义；
+    poll 封顶时需要先看候选、只对真正放进响应的条目调用 mark_reminders_fired，
+    因此用 mark=False 只读取、不落盘。
     """
     moment = timeparse.as_datetime(now)
     data = store.load(root, device)
@@ -135,12 +137,43 @@ def due_reminders(root, device, now=None):
             continue  # 旧 due 的提醒已失效
         if timeparse.from_iso(due_at) > moment:
             continue
-        reminder["state"] = "fired"
-        reminder["fired_at"] = moment.timestamp()
+        if mark:
+            reminder["state"] = "fired"
+            reminder["fired_at"] = moment.timestamp()
         delivered.append(memory)
-    if delivered:
+    if delivered and mark:
         store.save(root, device, data)
     return delivered
+
+
+def mark_reminders_fired(root, device, task_ids, now=None):
+    """把本次真正下发出去的提醒标记为 fired；未下发的保持 armed。"""
+    wanted = set(task_ids)
+    if not wanted:
+        return 0
+    moment = timeparse.as_datetime(now)
+    data = store.load(root, device)
+    changed = 0
+    for memory in data["memories"]:
+        if memory.get("id") not in wanted:
+            continue
+        if memory.get("type") != TASK_TYPE or memory.get("status") not in ACTIVE_STATUSES:
+            continue
+        due_at = memory.get("due_at")
+        reminder = memory.get("reminder") or {}
+        if not due_at or reminder.get("state") != "armed":
+            continue
+        if reminder.get("version") != memory.get("due_version"):
+            continue
+        if timeparse.from_iso(due_at) > moment:
+            continue
+        reminder["state"] = "fired"
+        reminder["fired_at"] = moment.timestamp()
+        memory["reminder"] = reminder
+        changed += 1
+    if changed:
+        store.save(root, device, data)
+    return changed
 
 
 def handle_intent(root, device, intent):

@@ -2,8 +2,8 @@
   "scenario": "throttle",
   "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle",
-  "started": "2026-12-17T00:44:39",
-  "elapsed_s": 102.893,
+  "started": "2026-12-17T00:57:56",
+  "elapsed_s": 102.839,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -12,17 +12,17 @@
     {
       "name": "throttle.fast_slice_204",
       "ok": true,
-      "detail": "16.008s / HTTP 204"
+      "detail": "16.004s / HTTP 204"
     },
     {
       "name": "throttle.slow_slice_204",
       "ok": true,
-      "detail": "40.004s，理论 40.0s，error=None"
+      "detail": "40.003s，理论 40.0s，error=None"
     },
     {
       "name": "throttle.slow_slice_within_budget",
       "ok": true,
-      "detail": "实测 40.004s（8 KB/s × 320 KB 理论 40 s）"
+      "detail": "实测 40.003s（8 KB/s × 320 KB 理论 40 s）"
     },
     {
       "name": "throttle.over_budget_still_fails",
@@ -43,18 +43,18 @@
   "observations": [
     {
       "name": "throttle.budget",
-      "detail": "20000 B/s → 16.008s；8000 B/s → 40.004s；1000 B/s → 46.721s 后失败"
+      "detail": "20000 B/s → 16.004s；8000 B/s → 40.003s；1000 B/s → 46.721s 后失败"
     }
   ],
   "metrics": {
     "fast_slice": {
       "bps": 20000,
-      "seconds": 16.008,
+      "seconds": 16.004,
       "status": 204
     },
     "slow_slice": {
       "bps": 8000,
-      "seconds": 40.004,
+      "seconds": 40.003,
       "status": 204,
       "error": null
     },

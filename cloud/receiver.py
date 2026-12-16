@@ -129,6 +129,39 @@ SLICE_TIMEOUT_MAX = 120.0
 # 磁盘水位：低于该值时拒绝新会话，已有会话继续。环境变量可覆盖（字节，0 表示关闭）。
 MIN_FREE_BYTES = 500 * 1024 * 1024
 MIN_FREE_ENV = "ECHOCUE_MIN_FREE_BYTES"
+# poll 响应硬上限：固件 TODO_POLL_BUF=6144，留出 644 B 余量给 HTTP/JSON 解析。
+POLL_MAX_BYTES = 5500
+# 设备侧定长字段（remind.h）：服务端先按字节截断，避免单条超长把整页撑爆。
+DEVICE_TEXT_LIMITS = {"content": 96, "due": 48, "owner": 32,
+                      "referent": 96, "kind": 16, "new_due": 48}
+
+
+def _clip_text(value, field):
+    """按设备定长字段的 UTF-8 字节数截断，避免半个汉字。"""
+    if not isinstance(value, str):
+        return value
+    limit = DEVICE_TEXT_LIMITS[field]
+    raw = value.encode("utf-8")
+    if len(raw) <= limit:
+        return value
+    return raw[:limit].decode("utf-8", "ignore")
+
+
+def _poll_size(payload):
+    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _time_key(value):
+    """同类按时间升序；缺时间的排最后。"""
+    return (value is None, value or "")
+
+
+def _append_within_cap(payload, name, view):
+    payload[name].append(view)
+    if _poll_size(payload) <= POLL_MAX_BYTES:
+        return True
+    payload[name].pop()
+    return False
 
 
 def slice_timeout(size=SLICE_BYTES):
@@ -269,6 +302,7 @@ class AudioServer(ThreadingHTTPServer):
     _disk_lock = threading.Lock()
     locks_lock = threading.Lock()
     session_locks = weakref.WeakValueDictionary()
+    poll_seen = {}
 
     def __init__(self, address, output, key, min_free_bytes=None):
         self.output = Path(output)
@@ -277,6 +311,7 @@ class AudioServer(ThreadingHTTPServer):
         self.lock = threading.Lock()          # 只保护索引/状态：sealing、WAV/job 发布
         self.locks_lock = threading.Lock()    # 保护 session_locks 索引
         self.session_locks = weakref.WeakValueDictionary()
+        self.poll_seen = {}                   # 设备 -> {confirm/requests: 已下发的 id}
         self.assembly_cv = threading.Condition()
         self.assemblies = set()   # 正在 finish 的会话，防止同一会话并发重复合成
         self.sealing = set()      # 已通过校验、正在发布 WAV 的会话
@@ -676,22 +711,105 @@ class AudioServer(ThreadingHTTPServer):
                 self.recover_session(partial.parent / partial.stem)
 
     def poll(self, device):
-        """组装一次轮询响应：待确认任务、待点选的改期请求、到点提醒。
+        """组装一次轮询响应：提醒 → 改期请求 → 待确认，按字节封顶分页。
 
-        提醒由 tasks.due_reminders 选出并当场记为已提醒（at-most-once），这里只做字段转换。
+        单个响应不超过 POLL_MAX_BYTES；放不下的条目留到下一次。提醒只有真正放进
+        本次响应才标记 fired，未放下的继续保持 armed。
         """
         _, tasks = task_model()
         now = time.time()
         with self.lock:
             pending = tasks.list_tasks(self.output, device, ("pending",))
             requests = tasks.list_requests(self.output, device, "needs_choice")
-            reminders = tasks.due_reminders(self.output, device, now=now)
-        return {
-            "now": int(now),
-            "confirm": [self.task_view(task) for task in pending],
-            "requests": [self.request_view(item) for item in requests],
-            "reminders": [self.reminder_view(task) for task in reminders],
-        }
+            reminders = tasks.due_reminders(self.output, device, now=now, mark=False)
+            reminder_views = sorted(
+                (self.reminder_view(task) for task in reminders),
+                key=lambda view: (_time_key(view.get("due_at")), view.get("task_id") or ""))
+            for view in reminder_views:
+                if view.get("fired_at") is None:
+                    # 先填 fired_at 再算字节数；否则放得下的条目会因为补字段而超限。
+                    view["fired_at"] = now
+            request_views = sorted(
+                (self.request_view(item) for item in requests),
+                key=lambda view: (_time_key(view.get("new_due_at")),
+                                  view.get("request_id") or ""))
+            confirm_views = sorted(
+                (self.task_view(task) for task in pending),
+                key=lambda view: (_time_key(view.get("due_at")), view.get("task_id") or ""))
+            selected_reminders = []
+            payload = {"now": int(now), "confirm": [], "requests": [], "reminders": []}
+            stopped = False
+            for view in reminder_views:
+                if not _append_within_cap(payload, "reminders", view):
+                    stopped = True
+                    break
+                selected_reminders.append(view["task_id"])
+            if not stopped:
+                stopped = self._fill_page(payload, "requests", request_views, device)
+            if not stopped:
+                self._fill_page(payload, "confirm", confirm_views, device)
+            if selected_reminders:
+                tasks.mark_reminders_fired(self.output, device, selected_reminders, now=now)
+        return payload
+
+    def _fill_page(self, payload, name, views, device):
+        """按时间顺序下发未发过的一页；一轮发完后再从头开始。"""
+        if not views:
+            self.poll_seen.get(device, {}).pop(name, None)
+            return False
+        key = "request_id" if name == "requests" else "task_id"
+        state = getattr(self, "poll_seen", None)
+        if state is None:
+            state = self.poll_seen = {}
+        seen = state.setdefault(device, {}).setdefault(name, set())
+        active = {view[key] for view in views}
+        seen.intersection_update(active)
+        candidates = [view for view in views if view[key] not in seen]
+        if not candidates:
+            # 当前条目都下发过一轮；重置后开始新循环，避免未确认条目永久消失。
+            seen.clear()
+            candidates = views
+        for view in candidates:
+            if not _append_within_cap(payload, name, view):
+                return True
+            seen.add(view[key])
+        return False
+
+    @staticmethod
+    def task_view(task):
+        """待确认任务 → 设备契约字段（长文本按设备定长截断）。"""
+        return {"task_id": task["id"],
+                "content": _clip_text(task.get("content"), "content"),
+                "due": _clip_text(task.get("due"), "due"),
+                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
+                "owner": _clip_text(task.get("owner"), "owner")}
+
+    @staticmethod
+    def reminder_view(task):
+        """到点提醒 → 设备契约字段；due_version 供设备丢弃过期提醒。"""
+        return {"task_id": task["id"],
+                "content": _clip_text(task.get("content"), "content"),
+                "due": _clip_text(task.get("due"), "due"),
+                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
+                "fired_at": (task.get("reminder") or {}).get("fired_at")}
+
+    @staticmethod
+    def request_view(request):
+        """待点选的改期请求 → 设备契约字段（长文本按设备定长截断）。"""
+        flag = request.get("time_unrecognized")
+        if flag is None:  # 存储里没有显式标记时，按新时间解析不出绝对时间推断
+            flag = not request.get("new_due_at")
+        return {"request_id": request["id"],
+                "kind": _clip_text(request.get("kind"), "kind"),
+                "referent": _clip_text(request.get("referent"), "referent"),
+                "new_due": _clip_text(request.get("new_due"), "new_due"),
+                "new_due_at": request.get("new_due_at"), "time_unrecognized": bool(flag),
+                "candidates": [{"task_id": item["task_id"],
+                                "content": _clip_text(item.get("content"), "content"),
+                                "due": _clip_text(item.get("due"), "due"),
+                                "due_at": item.get("due_at"),
+                                "score": item.get("score")}
+                               for item in request.get("candidates") or []]}
 
     def act(self, device, body):
         """执行一个设备动作，返回 (状态码, 响应体)。"""
@@ -708,34 +826,6 @@ class AudioServer(ThreadingHTTPServer):
                 return handlers[action](device, body)
         except ValueError as error:
             return 400, {"error": str(error)}
-
-    @staticmethod
-    def task_view(task):
-        """待确认任务 → 设备契约字段。"""
-        return {"task_id": task["id"], "content": task.get("content"), "due": task.get("due"),
-                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
-                "owner": task.get("owner")}
-
-    @staticmethod
-    def reminder_view(task):
-        """到点提醒 → 设备契约字段；due_version 供设备丢弃过期提醒。"""
-        return {"task_id": task["id"], "content": task.get("content"), "due": task.get("due"),
-                "due_at": task.get("due_at"), "due_version": task.get("due_version"),
-                "fired_at": (task.get("reminder") or {}).get("fired_at")}
-
-    @staticmethod
-    def request_view(request):
-        """待点选的改期请求 → 设备契约字段。"""
-        flag = request.get("time_unrecognized")
-        if flag is None:  # 存储里没有显式标记时，按新时间解析不出绝对时间推断
-            flag = not request.get("new_due_at")
-        return {"request_id": request["id"], "kind": request.get("kind"),
-                "referent": request.get("referent"), "new_due": request.get("new_due"),
-                "new_due_at": request.get("new_due_at"), "time_unrecognized": bool(flag),
-                "candidates": [{"task_id": item["task_id"], "content": item.get("content"),
-                                "due": item.get("due"), "due_at": item.get("due_at"),
-                                "score": item.get("score")}
-                               for item in request.get("candidates") or []]}
 
     @staticmethod
     def _text(body, name):

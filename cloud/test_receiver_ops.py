@@ -17,7 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 import receiver
+import store
 from receiver import AudioHandler, AudioServer, SLICE_BYTES
+from datetime import datetime, timedelta
 
 
 class Transport:
@@ -179,6 +181,89 @@ class DiskWatermarkTest(OpsCase):
             self.assertEqual(server.min_free_bytes, 1024)
         finally:
             server.server_close()
+
+
+class PollCapTest(OpsCase):
+    def setUp(self):
+        super().setUp()
+        self.server.poll_seen = {}
+
+    def poll(self):
+        status, body = self.get(f"/v1/device/{self.device}/poll", key=self.key)
+        self.assertEqual(status, 200)
+        self.assertLessEqual(len(body), receiver.POLL_MAX_BYTES)
+        return json.loads(body)
+
+    def add_pending(self, count, content=None, reminder_state="none", start=0):
+        base = datetime(2026, 12, 17, 8, 0, 0)
+        items = []
+        for index in range(count):
+            number = start + index
+            items.append({
+                "id": f"t_cap{number:04d}", "type": "todo",
+                "content": content or f"任务 {number:02d}",
+                "due": f"12-17 {number % 24:02d}:00",
+                "due_at": (base + timedelta(minutes=number)).isoformat(),
+                "due_version": 1, "status": "pending", "owner": "self",
+                "reminder": {"state": reminder_state, "version": 1, "fired_at": None},
+            })
+        store.append(self.root, self.device, items)
+
+    def test_forty_pending_paged_without_loss_or_duplicates(self):
+        self.add_pending(40)
+        collected = []
+        for _ in range(20):
+            payload = self.poll()
+            ids = [item["task_id"] for item in payload["confirm"]]
+            self.assertFalse(set(ids) & set(collected))
+            collected.extend(ids)
+            if len(collected) == 40:
+                break
+        self.assertEqual(len(collected), 40)
+        self.assertEqual(len(set(collected)), 40)
+
+    def test_single_oversized_item_is_truncated_to_device_sizes(self):
+        self.add_pending(1, content="超" * 5000)
+        payload = self.poll()
+        self.assertEqual(len(payload["confirm"]), 1)
+        view = payload["confirm"][0]
+        self.assertLessEqual(len(view["content"].encode("utf-8")),
+                             receiver.DEVICE_TEXT_LIMITS["content"])
+        self.assertTrue(view["content"])
+        self.assertLessEqual(len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
+                             receiver.POLL_MAX_BYTES)
+
+    def test_reminders_are_prioritized_over_confirm(self):
+        self.add_pending(50, content="提醒内容" * 15, reminder_state="armed")
+        self.add_pending(5, start=50)  # 这些 pending 没有 due 提醒，排在提醒之后
+        now = datetime.now().replace(microsecond=0)
+        data = store.load(self.root, self.device)
+        for index, memory in enumerate(data["memories"]):
+            if index < 50:
+                memory["due_at"] = (now - timedelta(minutes=60 - index)).isoformat()
+                memory["reminder"] = {"state": "armed", "version": 1, "fired_at": None}
+        store.save(self.root, self.device, data)
+        payload = self.poll()
+        self.assertTrue(payload["reminders"])
+        self.assertEqual(payload["confirm"], [])
+        due = [item["due_at"] for item in payload["reminders"]]
+        self.assertEqual(due, sorted(due))
+
+    def test_requests_are_prioritized_over_confirm(self):
+        self.add_pending(20)
+        data = store.load(self.root, self.device)
+        data["requests"] = [{
+            "id": f"r_cap{index:02d}", "state": "needs_choice", "kind": "reschedule",
+            "referent": "长" * 200, "new_due": "12-18 09:00",
+            "new_due_at": f"2026-12-18T09:{index:02d}:00", "time_unrecognized": False,
+            "candidates": [{"task_id": f"t_cap{index:04d}", "content": "候" * 200,
+                            "due": "12-18", "due_at": "2026-12-18T09:00:00", "score": 1.0}
+                           for _ in range(4)],
+        } for index in range(30)]
+        store.save(self.root, self.device, data)
+        payload = self.poll()
+        self.assertTrue(payload["requests"])
+        self.assertEqual(payload["confirm"], [])
 
 
 class RequestLogTest(OpsCase):
