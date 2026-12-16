@@ -444,6 +444,27 @@ static void do_action(const act_t *a) {
 
 // ---------- 任务与对外接口 ----------
 
+void remind_debug_apply(const char *body) {
+    cJSON *root = cJSON_Parse(body);
+    if (!root || !cJSON_IsObject(root)) {
+        ESP_LOGE(TAG, "INJECT_JSON_FAIL");
+        cJSON_Delete(root);
+        return;
+    }
+    remind_lock();
+    store.now = copy_int(field(root, "now"), 0);
+    prune_reminders(&store);
+    parse_confirm(&store, field(root, "confirm"));
+    parse_requests(&store, field(root, "requests"));
+    parse_reminders(&store, field(root, "reminders"));
+    unsigned confirm_n = store.confirm_count;
+    unsigned request_n = store.request_count;
+    unsigned reminder_n = store.reminder_count;
+    remind_unlock();
+    cJSON_Delete(root);
+    ESP_LOGI(TAG, "INJECT_OK confirm=%u requests=%u reminders=%u", confirm_n, request_n, reminder_n);
+}
+
 static void poll_task_main(void *arg) {
     (void)arg;
     int64_t last = esp_timer_get_time();

@@ -102,6 +102,10 @@ const todo_store_t *remind_store(void);
 // 立即轮询一次（串口 poll 命令 / 409 之后）。
 void remind_request_poll(void);
 
+// 调试用：把一段 poll 响应 JSON 直接喂进解析路径（串口 inject 命令）。
+// 不发网络请求，用于无人值守时把界面推到待确认 / 点选 / 提醒页做验证。
+void remind_debug_apply(const char *body);
+
 // 打印当前条数与高亮项（串口 pollstatus 用）。
 void remind_log_counts(void);
 

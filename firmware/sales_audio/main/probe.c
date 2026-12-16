@@ -9,6 +9,7 @@
 #include "bsp_battery.h"
 #include "bsp_button.h"
 #include "bsp_display.h"
+#include "bsp_pins.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_check.h"
@@ -60,10 +61,23 @@ typedef struct {
     int64_t at_us;
 } button_event_t;
 
-static lv_obj_t *header;
+static lv_obj_t *status_left;
+static lv_obj_t *status_right;
+static lv_obj_t *card;
+static lv_obj_t *accent;
 static lv_obj_t *headline;
 static lv_obj_t *details;
 static lv_obj_t *hint;
+
+// 按键回执：状态页上/下键与短按 OK 本来无事可做，必须给一次可见反馈，
+// 否则用户只会认为"键坏了"。
+static char key_toast[40];
+static int64_t key_toast_until;
+
+static void show_key_toast(const char *text) {
+    snprintf(key_toast, sizeof(key_toast), "%s", text);
+    key_toast_until = esp_timer_get_time() + 1500000;
+}
 
 static int show_battery = -1;
 static int show_mv = -1;
@@ -347,6 +361,9 @@ static void wake_screen(void) {
 
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *user) {
     (void)user;
+    // 这里跑在 esp_timer 任务里，只入队 + 打一行日志。绝不能在此读 ADC：
+    // 与按键轮询共用同一把 oneshot 锁，曾导致按键回调整体失效。
+    ESP_LOGI(TAG, "BTN_EV btn=%d ev=%d", (int)button, (int)event);
     if (event == BSP_BTN_PRESS || (button == BSP_BTN_OK && event == BSP_BTN_RELEASE)) {
         button_event_t input = {button, event, esp_timer_get_time()};
         xQueueSend(buttons, &input, 0);
@@ -382,8 +399,12 @@ static void clamp_selection(const todo_store_t *s) {
     if (r->time_unrecognized) candidate_index = last;  // 时间没听清：只能落在"放弃"
 }
 
-static void page_move(int delta) {
-    if (!remind_trylock(50)) return;  // 主循环里不做无界等待
+// 返回按键时所在的页面（拿不到锁返回 -1），供调用方决定要不要给"无事可做"的回执。
+static int page_move(int delta) {
+    if (!remind_trylock(50)) {
+        ESP_LOGW(TAG, "UI_MOVE_LOCK_FAIL delta=%d", delta);
+        return -1;  // 主循环里不做无界等待
+    }
     const todo_store_t *s = remind_store();
     clamp_selection(s);
     page_t page = page_of(s);
@@ -410,15 +431,20 @@ static void page_move(int delta) {
                                   : (confirm_index + 1) % s->confirm_count;
     }
     clamp_selection(s);
+    ESP_LOGI(TAG, "UI_MOVE delta=%d page=%d confirm=%u/%u request=%u/%u cand=%u/%u", delta,
+             (int)page, confirm_index, s->confirm_count, request_index, s->request_count,
+             candidate_index, s->request_count ? s->request[request_index].candidate_count : 0);
     remind_unlock();
+    return (int)page;
 }
 
-static void page_confirm(void) {
+// 返回这次短按是否真的作用在待确认 / 点选页上（状态页无事可做）。
+static bool page_confirm(void) {
     char request_id[TODO_ID_LEN] = {0};
     char task_id[TODO_ID_LEN] = {0};
     int version = 0;
     bool dismiss = false;
-    if (!remind_trylock(50)) return;  // 主循环里不做无界等待
+    if (!remind_trylock(50)) return false;  // 主循环里不做无界等待
     const todo_store_t *s = remind_store();
     clamp_selection(s);
     page_t page = page_of(s);
@@ -446,6 +472,7 @@ static void page_confirm(void) {
         ESP_LOGI(TAG, "UI_CONFIRM task=%s due_version=%d", task_id, version);
         remind_send_confirm(task_id, version);
     }
+    return page == PAGE_REQUEST || page == PAGE_CONFIRM;
 }
 
 static void poll_buttons(void) {
@@ -462,12 +489,20 @@ static void poll_buttons(void) {
             continue;
         }
         if (input.button != BSP_BTN_OK) {
-            if (input.kind == BSP_BTN_PRESS) page_move(input.button == BSP_BTN_UP ? -1 : 1);
+            if (input.kind == BSP_BTN_PRESS) {
+                bool up = input.button == BSP_BTN_UP;
+                if (page_move(up ? -1 : 1) == PAGE_STATUS)
+                    show_key_toast(up ? "↑ 已收到，暂无待办" : "↓ 已收到，暂无待办");
+            }
             continue;
         }
         if (ok_release) {
-            if (pressed_at && input.at_us - pressed_at >= 1000000) toggle_recording();
-            else if (pressed_at) page_confirm();  // 短按 OK：确认 / 选定
+            if (pressed_at && input.at_us - pressed_at >= 1000000) {
+                toggle_recording();
+            } else if (pressed_at) {
+                // 短按 OK：确认 / 选定；状态页上无事可做，给一次回执。
+                if (!page_confirm()) show_key_toast("OK 已收到，暂无待办");
+            }
             pressed_at = 0;
         }
     }
@@ -477,25 +512,108 @@ static void poll_buttons(void) {
     }
 }
 
-static lv_obj_t *label_at(lv_obj_t *parent, int y, const lv_font_t *font, uint32_t color) {
+// ---- 屏幕回读（串口 shot 命令）----
+// 借 LVGL 的刷屏事件把每一条像素带按行转成十六进制发到串口，主机侧拼成 PNG。
+// 这台设备没有相机也没有截图通路，只有这样才能真正看见界面与中文渲染是否正确，
+// 也才能产出开发截图（Task 8.2）。每行带校验和，串口日志穿插进来时主机能识别出坏行。
+static lv_display_t *display;
+static atomic_bool shot_active;
+static unsigned shot_rows;
+
+static void shot_write(const char *data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        int n = usb_serial_jtag_write_bytes(data + sent, len - sent, pdMS_TO_TICKS(500));
+        if (n <= 0) break;  // 主机没在读：丢弃这一行，主机侧靠行数与校验和发现缺行
+        sent += (size_t)n;
+    }
+}
+
+static void shot_send_row(int32_t y, int32_t x1, int32_t width, const uint16_t *row) {
+    static char line[1200];
+    static const char digits[] = "0123456789abcdef";
+    unsigned sum = 0;
+    for (int32_t i = 0; i < width; ++i) sum += row[i];
+    int used = snprintf(line, sizeof(line), "SHOTROW %ld %ld %ld %04x ", (long)y, (long)x1,
+                        (long)width, sum & 0xFFFF);
+    if (used < 0 || used >= (int)sizeof(line)) return;
+    for (int32_t i = 0; i < width && used + 5 < (int)sizeof(line); ++i) {
+        uint16_t v = row[i];
+        line[used++] = digits[v >> 12];
+        line[used++] = digits[(v >> 8) & 0xF];
+        line[used++] = digits[(v >> 4) & 0xF];
+        line[used++] = digits[v & 0xF];
+    }
+    line[used++] = '\n';
+    shot_write(line, (size_t)used);
+}
+
+static void shot_flush(lv_event_t *event) {
+    if (!atomic_load(&shot_active)) return;
+    lv_display_t *disp = lv_event_get_target(event);
+    const lv_area_t *area = lv_event_get_param(event);
+    lv_draw_buf_t *buf = lv_display_get_buf_active(disp);
+    if (!area || !buf || !buf->data) return;
+    int32_t width = lv_area_get_width(area);
+    if (buf->header.stride < (uint32_t)width * sizeof(uint16_t)) return;
+    for (int32_t y = area->y1; y <= area->y2; ++y) {
+        const uint16_t *row = (const uint16_t *)(buf->data + (y - area->y1) * buf->header.stride);
+        shot_send_row(y, area->x1, width, row);
+        shot_rows++;
+    }
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int width, lv_text_align_t align,
+                            const lv_font_t *font, uint32_t color) {
     lv_obj_t *label = lv_label_create(parent);
-    lv_obj_set_width(label, 208);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(label, width);
+    lv_obj_set_style_text_align(label, align, 0);
     lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
     lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, x, y);
     return label;
 }
 
+static void set_accent(uint32_t color) { lv_obj_set_style_bg_color(accent, lv_color_hex(color), 0); }
+
 static void init_ui(void) {
-    if (bsp_display_init() != ESP_OK || !bsp_lvgl_init() || !bsp_lvgl_lock(100)) return;
+    if (bsp_display_init() != ESP_OK) return;
+    display = bsp_lvgl_init();
+    if (!display || !bsp_lvgl_lock(100)) return;
+    // 排在 BSP 的圆角遮罩回调之后注册，才能抓到遮罩后的最终像素。
+    lv_display_add_event_cb(display, shot_flush, LV_EVENT_FLUSH_START, NULL);
     lv_obj_t *screen = lv_screen_active();
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101B24), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0D141C), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-    header = label_at(screen, 34, &font_cn_14, 0xB2C9D9);
-    headline = label_at(screen, 100, &font_cn_20, 0xF0F6FA);
-    details = label_at(screen, 153, &font_cn_14, 0xE1EDF2);
-    hint = label_at(screen, 243, &font_cn_14, 0xB2C9D9);
+
+    // 顶部状态栏：左网络、右电量。
+    status_left = make_label(screen, 24, 22, 100, LV_TEXT_ALIGN_LEFT, &font_cn_14, 0x7E97A8);
+    status_right = make_label(screen, 116, 22, 100, LV_TEXT_ALIGN_RIGHT, &font_cn_14, 0x7E97A8);
+
+    // 中间内容卡片：把标题和正文框起来，状态色条一眼看出当前处于什么阶段。
+    card = lv_obj_create(screen);
+    lv_obj_set_size(card, 216, 200);
+    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 54);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x17222C), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 20, 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x26384A), 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    accent = lv_obj_create(card);
+    lv_obj_set_size(accent, 176, 6);
+    lv_obj_align(accent, LV_ALIGN_TOP_MID, 0, 14);
+    lv_obj_set_style_bg_color(accent, lv_color_hex(0x4FC3A1), 0);
+    lv_obj_set_style_bg_opa(accent, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(accent, 3, 0);
+    lv_obj_set_style_border_width(accent, 0, 0);
+    lv_obj_clear_flag(accent, LV_OBJ_FLAG_SCROLLABLE);
+
+    headline = make_label(card, 8, 34, 200, LV_TEXT_ALIGN_CENTER, &font_cn_20, 0xF0F6FA);
+    details = make_label(card, 8, 76, 200, LV_TEXT_ALIGN_CENTER, &font_cn_14, 0xD6E4EC);
+    hint = make_label(screen, 16, 266, 208, LV_TEXT_ALIGN_CENTER, &font_cn_14, 0x8FA6B8);
     bsp_lvgl_unlock();
     bsp_display_backlight(60);
 }
@@ -514,18 +632,23 @@ static void clip_utf8(char *dst, size_t cap, const char *src, size_t budget) {
     strncat(dst, "\xE2\x80\xA6", cap - cut - 1);
 }
 
-// 原来的录音状态页，逻辑与文案完全保持不变。
+// 原来的录音状态页，逻辑保持不变，文案改成中文。
 static void render_status(bool ready, unsigned error, unsigned seconds, unsigned slices) {
-    lv_label_set_text(headline, active ? (atomic_load(&probe_session.stop) ||
-                       atomic_load(&probe_session.capture_done) ? "FINISHING" : "RECORDING") :
-                       have_result ? (error == PROBE_OK ? "SAVED" : "RECORDING FAILED") :
-                       ready ? "READY" : "WAITING FOR WI-FI");
-    lv_label_set_text_fmt(details, "%02u:%02u    %u slices\n\nPGA %u dB    ALC %s",
-                          seconds / 60, seconds % 60, slices, gain_db, alc_enabled ? "ON" : "OFF");
-    lv_label_set_text(hint, active ? "Hold OK to stop" : !wifi_started ? "Set up Wi-Fi over USB" :
-                      have_result && error ? errors[error] : "Hold OK to record");
+    static const char *const errors_cn[] = {
+        "无", "编解码器故障", "I2S 读取失败", "I2S 溢出", "队列已满", "上传失败", "录音为空"
+    };
+    const char *title = active ? (atomic_load(&probe_session.stop) ||
+                           atomic_load(&probe_session.capture_done) ? "正在保存" : "录音中") :
+                           have_result ? (error == PROBE_OK ? "已保存" : "录音失败") :
+                           ready ? "就绪" : "等待 Wi-Fi";
+    lv_label_set_text(headline, title);
+    lv_label_set_text_fmt(details, "%02u:%02u    %u 片\n\n增益 %u dB    ALC %s",
+                          seconds / 60, seconds % 60, slices, gain_db, alc_enabled ? "开" : "关");
+    lv_label_set_text(hint, active ? "长按 OK 停止" : !wifi_started ? "用 USB 配置 Wi-Fi" :
+                      have_result && error ? errors_cn[error] : "长按 OK 录音");
     lv_obj_set_style_text_color(headline, lv_color_hex(
         error ? 0xFF998B : active ? 0xFFBB8C : 0xF0F6FA), 0);
+    set_accent(error ? 0xFF8A7A : active ? 0xFFB067 : ready ? 0x4FC3A1 : 0x7E97A8);
 }
 
 static void render_confirm(const todo_store_t *s) {
@@ -537,6 +660,7 @@ static void render_confirm(const todo_store_t *s) {
     lv_label_set_text_fmt(details, "%s\n截止 %s", content, due[0] ? due : "未定");
     lv_label_set_text(hint, "OK 确认    ↑↓ 换一条");
     lv_obj_set_style_text_color(headline, lv_color_hex(0xF0F6FA), 0);
+    set_accent(0x4FC3A1);
 }
 
 static void render_reminder(const todo_store_t *s) {
@@ -551,6 +675,7 @@ static void render_reminder(const todo_store_t *s) {
     lv_label_set_text_fmt(details, "%s\n截止 %s", content, due[0] ? due : "未定");
     lv_label_set_text(hint, "按任意键停止");
     lv_obj_set_style_text_color(headline, lv_color_hex(0xFFBB8C), 0);
+    set_accent(0xFFB067);
 }
 
 static void render_request(const todo_store_t *s) {
@@ -578,7 +703,8 @@ static void render_request(const todo_store_t *s) {
         const char *mark = i == candidate_index ? ">" : " ";
         if (i < r->candidate_count) {
             char content[32], due[32];
-            clip_utf8(content, sizeof(content), r->candidates[i].content, 18);
+            // 一行必须放得下「序号 + 内容 + 截止」，否则 LVGL 会折行把 5 行撑成 7 行。
+            clip_utf8(content, sizeof(content), r->candidates[i].content, 15);
             clip_utf8(due, sizeof(due), r->candidates[i].due, 12);
             used += snprintf(text + used, sizeof(text) - used, "\n%s%u.%s %s", mark, i + 1,
                              content, due);
@@ -592,17 +718,37 @@ static void render_request(const todo_store_t *s) {
     lv_label_set_text(hint, r->time_unrecognized ? "时间没听清，只能放弃\nOK 放弃这条"
                                                  : "OK 选定    ↑↓ 移动");
     lv_obj_set_style_text_color(headline, lv_color_hex(0x9CC8FF), 0);
+    set_accent(0x5FB8FF);
+}
+
+// 待处理项变多（轮询到新的待确认 / 待点选 / 提醒）时主动点亮屏幕。背光 10 秒后会熄，
+// 而 update_ui() 只在亮屏时刷新——不唤醒的话用户看到的是熄屏前最后一帧，
+// 完全不知道工牌在等他按键。只在数量增加时唤醒，避免每次轮询都把屏幕顶亮。
+static unsigned seen_pending;
+
+static void check_pending(void) {
+    if (!remind_trylock(20)) return;  // 拿不到锁就下一轮再看，不阻塞主循环
+    const todo_store_t *s = remind_store();
+    unsigned pending = s->confirm_count + s->request_count + s->reminder_count;
+    remind_unlock();
+    if (pending > seen_pending) {
+        ESP_LOGI(TAG, "UI_WAKE pending %u->%u", seen_pending, pending);
+        wake_screen();
+    }
+    seen_pending = pending;
 }
 
 static void update_ui(void) {
-    if (!header || !bsp_lvgl_lock(40)) return;
+    if (!status_left || !bsp_lvgl_lock(40)) return;
     bool ready = atomic_load(&wifi_ready);
     unsigned error = atomic_load(&probe_session.error);
     unsigned seconds = atomic_load(&probe_session.captured) / FRAMES_PER_SECOND;
     unsigned slices = atomic_load(&probe_session.uploaded);
     char power[12] = "--";
     if (show_battery >= 0) snprintf(power, sizeof(power), "%d%%", show_battery);
-    lv_label_set_text_fmt(header, "Wi-Fi %s     BAT %s", ready ? "ON" : "OFF", power);
+    lv_label_set_text_fmt(status_left, "Wi-Fi %s", ready ? "已连接" : "未连接");
+    lv_obj_set_style_text_color(status_left, lv_color_hex(ready ? 0x4FC3A1 : 0xFF8A7A), 0);
+    lv_label_set_text_fmt(status_right, "电量 %s", power);
 
     // 轮询任务只在解析 JSON 的几毫秒内持锁；这里有界等待，拿不到就本轮不刷新待办页。
     if (!remind_trylock(30)) {
@@ -618,6 +764,10 @@ static void update_ui(void) {
     else if (page == PAGE_CONFIRM) render_confirm(s);
     else render_status(ready, error, seconds, slices);
     remind_unlock();
+
+    // 按键回执：状态页上/下/短按 OK 本来无事可做，不给反馈的话用户只会觉得"键坏了"。
+    if (key_toast[0] && esp_timer_get_time() < key_toast_until) lv_label_set_text(hint, key_toast);
+    else if (key_toast[0]) key_toast[0] = '\0';
 
     bsp_lvgl_unlock();
 }
@@ -666,7 +816,7 @@ static void load_config(void) {
 }
 
 static void command(const char *line) {
-    unsigned seconds, gain, alc;
+    unsigned seconds, gain, alc, button_id, event_id;
     char extra;
     if (!strcmp(line, "status")) {
         serial_status("STATUS");
@@ -685,6 +835,40 @@ static void command(const char *line) {
                      (unsigned)esp_get_free_heap_size());
             remind_unlock();
         }
+    } else if (!strcmp(line, "btn")) {
+        // 在主循环里读 ADC 是安全的；按键回调里读会与轮询抢同一把 oneshot 锁。
+        static const uint16_t windows[BSP_BTN_COUNT][2] = BSP_BTN_MV_TABLE;
+        int mv = bsp_button_read_mv();
+        const char *key = "?";
+        if (mv >= 0) {
+            key = mv >= BSP_BTN_MV_RELEASED_MIN ? "released" : "none";
+            for (unsigned i = 0; i < BSP_BTN_COUNT; ++i)
+                if (mv >= windows[i][0] && mv < windows[i][1])
+                    key = i == BSP_BTN_UP ? "UP" : i == BSP_BTN_DOWN ? "DOWN" : "OK";
+        }
+        ESP_LOGI(TAG, "BTN_MV mv=%d key=%s", mv, key);
+    } else if (sscanf(line, "btnsim %u %u%c", &button_id, &event_id, &extra) == 2 &&
+               button_id < BSP_BTN_COUNT && event_id <= BSP_BTN_RELEASE) {
+        // 注入合成按键事件（不经过 ADC）：无人值守时也能验证按键之后的界面与逻辑。
+        button_event_t input = {(bsp_btn_t)button_id, (bsp_btn_ev_t)event_id,
+                                esp_timer_get_time()};
+        xQueueSend(buttons, &input, 0);
+        ESP_LOGI(TAG, "BTNSIM btn=%u ev=%u", button_id, event_id);
+    } else if (!strcmp(line, "shot")) {
+        update_ui();
+        if (!display || !bsp_lvgl_lock(200)) {
+            ESP_LOGE(TAG, "SHOT_NO_DISPLAY");
+        } else {
+            shot_rows = 0;
+            atomic_store(&shot_active, true);
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(display);
+            atomic_store(&shot_active, false);
+            bsp_lvgl_unlock();
+            ESP_LOGI(TAG, "SHOT_DONE rows=%u", shot_rows);
+        }
+    } else if (!strncmp(line, "inject ", 7)) {
+        remind_debug_apply(line + 7);
     } else if (sscanf(line, "record %u%c", &seconds, &extra) == 1 &&
                seconds && seconds <= MAX_SECONDS) {
         begin_session(seconds);
@@ -709,12 +893,12 @@ static void command(const char *line) {
         }
     } else {
         ESP_LOGW(TAG, "Commands: status | record 1..1800 | stop | gain 0..42 (step 6) 0/1 | setup | "
-                 "poll | pollstatus");
+                 "poll | pollstatus | btn | btnsim <btn> <ev> | shot | inject <json>");
     }
 }
 
 static void poll_serial(void) {
-    static char line[288];
+    static char line[1024];
     static unsigned count;
     static bool discard;
     char bytes[128];
@@ -748,7 +932,7 @@ static void sample_heap(void) {
 }
 
 void app_main(void) {
-    usb_serial_jtag_driver_config_t usb = { .rx_buffer_size = 512, .tx_buffer_size = 512 };
+    usb_serial_jtag_driver_config_t usb = { .rx_buffer_size = 2048, .tx_buffer_size = 4096 };
     if (usb_serial_jtag_driver_install(&usb) == ESP_OK) usb_serial_jtag_vfs_use_driver();
 
     uint8_t mac[6];
@@ -781,6 +965,7 @@ void app_main(void) {
     for (;;) {
         poll_serial();
         poll_buttons();
+        check_pending();
         // 录音中不响铃；有待响铃的提醒时交给 chime 任务，主循环只发通知。
         if (!active && !atomic_load(&chime_busy) && remind_next_ring() >= 0) {
             atomic_store(&chime_stop, false);
