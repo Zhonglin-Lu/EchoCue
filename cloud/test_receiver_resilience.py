@@ -47,6 +47,7 @@ class ReceiverCase(unittest.TestCase):
         self.server.assembly_cv = threading.Condition()
         self.server.assemblies = set()
         self.server.sealing = set()
+        self.server.min_free_bytes = 0  # 单测不依赖宿主机剩余空间
         self.session = Path(self.temp.name) / self.device / self.session_id
 
     def post(self, suffix, chunks=None, key=None, session_id=None, device=None):

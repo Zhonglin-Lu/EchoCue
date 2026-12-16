@@ -73,6 +73,13 @@ POST /v1/audio/<device>/<session>/finish/<count>/<frames>。
 为 JSON，missing 列出缺失的分片序号（旧固件忽略响应体即可）。合成 WAV 在全局锁
 外完成，job.json 只在 WAV 落盘后原子发布，启动时会修复上次崩溃留下的半发布状态。
 任务数据落在 <output>/memories/<device>.json，由 cloud/store.py 管理。
+
+================== 4) 运维接口 ==================
+GET /healthz 不需要鉴权，返回 uptime_seconds、data_free_bytes、sessions_on_disk 等
+计数，不含设备 id、密钥或文件路径。
+磁盘低于 ECHOCUE_MIN_FREE_BYTES（默认 500 MB）时，新会话的 slice 与 finish 返回 503，
+已有会话继续收片与合成。请求日志为单行 JSON（method/path/status/duration_ms/bytes），
+路径中的设备 id 只保留前 6 位，64 位十六进制密钥会被脱敏。
 """
 
 import argparse
@@ -81,6 +88,8 @@ import math
 import os
 import re
 import secrets
+import shutil
+import sys
 import threading
 import time
 import wave
@@ -111,6 +120,9 @@ MIN_SLICE_RATE = 8 * 1024
 SLICE_TIMEOUT_MARGIN = 5.0
 SLICE_TIMEOUT_MIN = 20.0
 SLICE_TIMEOUT_MAX = 120.0
+# 磁盘水位：低于该值时拒绝新会话，已有会话继续。环境变量可覆盖（字节，0 表示关闭）。
+MIN_FREE_BYTES = 500 * 1024 * 1024
+MIN_FREE_ENV = "ECHOCUE_MIN_FREE_BYTES"
 
 
 def slice_timeout(size=SLICE_BYTES):
@@ -124,6 +136,39 @@ def slice_timeout(size=SLICE_BYTES):
     return min(SLICE_TIMEOUT_MAX, max(SLICE_TIMEOUT_MIN, scaled))
 
 
+def min_free_bytes_from_env(default=MIN_FREE_BYTES):
+    """Read the disk watermark from the environment; invalid values fall back."""
+    raw = os.environ.get(MIN_FREE_ENV)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"WARNING invalid {MIN_FREE_ENV}={raw!r}; using {default}", flush=True)
+        return default
+    if value < 0:
+        print(f"WARNING negative {MIN_FREE_ENV}={raw!r}; using {default}", flush=True)
+        return default
+    return value
+
+
+def short_device(device):
+    """Device id for logs: first 6 hex chars only."""
+    return f"{device[:6]}******" if len(device) == 12 else "unknown"
+
+
+def redact_device_path(path):
+    """Mask the device directory inside an absolute data path used in logs."""
+    return re.sub(r"([/\\])([a-f0-9]{6})[a-f0-9]{6}(?=[/\\])", r"\1\2******", str(path))
+
+
+def redact_path(path):
+    """Remove keys and most of the device id before a path reaches any log line."""
+    safe = re.sub(r"[0-9a-fA-F]{64}", "<redacted-key>", path)
+    safe = re.sub(r"(/v1/(?:audio|device)/[a-f0-9]{6})[a-f0-9]{6}", r"\1******", safe)
+    return safe[:200]
+
+
 def task_model():
     """延迟导入任务模型与存储层：音频上传链路不依赖它们。"""
     import store
@@ -133,8 +178,13 @@ def task_model():
 
 class AudioServer(ThreadingHTTPServer):
     daemon_threads = True
+    # 用 __new__ 构造的测试替身不会走 __init__；这些默认值让它们也能调用 check_disk。
+    min_free_bytes = MIN_FREE_BYTES
+    _started_at = None
+    _disk_state = None
+    _disk_lock = threading.Lock()
 
-    def __init__(self, address, output, key):
+    def __init__(self, address, output, key, min_free_bytes=None):
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self.key = key
@@ -142,7 +192,50 @@ class AudioServer(ThreadingHTTPServer):
         self.assembly_cv = threading.Condition()
         self.assemblies = set()   # 正在 finish 的会话，防止同一会话并发重复合成
         self.sealing = set()      # 已通过校验、正在发布 WAV 的会话
+        self.min_free_bytes = (min_free_bytes_from_env() if min_free_bytes is None
+                               else int(min_free_bytes))
+        self._started_at = time.monotonic()
+        self._disk_state = None
+        self.check_disk()         # 启动时打一次水位日志；低水位不阻止启动
         super().__init__(address, AudioHandler)
+
+    def disk_free(self):
+        """Data directory free bytes; None means it cannot be determined."""
+        try:
+            return shutil.disk_usage(self.output).free
+        except OSError:
+            return None
+
+    def check_disk(self):
+        """Return (free_bytes, low) and log only when crossing the watermark."""
+        free = self.disk_free()
+        low = free is not None and free < self.min_free_bytes
+        with self._disk_lock:
+            if self._disk_state != low:
+                if low or self._disk_state is not None:
+                    print(f"DISK_{'LOW' if low else 'OK'} free={free} "
+                          f"threshold={self.min_free_bytes}", flush=True)
+                self._disk_state = low
+        return free, low
+
+    def health(self):
+        """Low-cost health payload: counts and bytes only, never ids or paths."""
+        free, low = self.check_disk()
+        try:
+            sessions = sum(1 for item in self.output.glob("*/*")
+                           if item.is_dir() and SESSION_DIR.fullmatch(item.name))
+        except OSError:
+            sessions = None
+        uptime = 0.0 if self._started_at is None else time.monotonic() - self._started_at
+        return {
+            "status": "degraded" if low else "ok",
+            "uptime_seconds": round(uptime, 1),
+            "data_free_bytes": free,
+            "min_free_bytes": self.min_free_bytes,
+            "disk_low": low,
+            "sessions_on_disk": sessions,
+            "active_sessions": len(self.assemblies),
+        }
 
     @staticmethod
     def _session_key(session):
@@ -156,6 +249,13 @@ class AudioServer(ThreadingHTTPServer):
             if (self._session_key(session) in self.sealing
                     or session.with_suffix(".wav").exists()):
                 return 409
+            if not session.exists():
+                # 低水位只拦新会话；已有会话允许继续收片。
+                _, low = self.check_disk()
+                if low:
+                    print(f"REJECT disk_low slice dev={short_device(session.parent.name)}",
+                          flush=True)
+                    return 503
             session.mkdir(parents=True, exist_ok=True)
             pending = part.with_suffix(".tmp")
             pending.write_bytes(pcm)
@@ -185,6 +285,11 @@ class AudioServer(ThreadingHTTPServer):
                 self.assembly_cv.notify_all()
 
     def _finish(self, session, count, frames):
+        # 每次 finish 都检查水位；低水位只拒绝尚未建立的新会话。
+        _, low = self.check_disk()
+        if low and not session.exists():
+            print(f"REJECT disk_low finish dev={short_device(session.parent.name)}", flush=True)
+            return 503, {"error": "insufficient disk space"}
         self.recover_session(session, drop_dangling=False)
         wav = session.with_suffix(".wav")
         job = session / JOB_NAME
@@ -221,10 +326,10 @@ class AudioServer(ThreadingHTTPServer):
                     self._publish(job_tmp, job)
                     job_tmp = None
             if created_wav:
-                print(f"SAVED {wav} ({frames / FRAMES_PER_SECOND:.2f} s, "
+                print(f"SAVED {redact_device_path(wav)} ({frames / FRAMES_PER_SECOND:.2f} s, "
                       f"{count} slices)", flush=True)
             if not job_ready:
-                print(f"QUEUED {job}", flush=True)
+                print(f"QUEUED {redact_device_path(job)}", flush=True)
             return 204, None
         except Exception:
             self._rollback(wav, job, job_tmp, wav_tmp, created_wav)
@@ -352,7 +457,7 @@ class AudioServer(ThreadingHTTPServer):
                     job_tmp.unlink(missing_ok=True)
                 else:
                     job_tmp.replace(job)
-                    print(f"RECOVERED {job}", flush=True)
+                    print(f"RECOVERED {redact_device_path(job)}", flush=True)
                 return
             job_tmp.unlink(missing_ok=True)
             wav_tmp.unlink(missing_ok=True)
@@ -362,7 +467,7 @@ class AudioServer(ThreadingHTTPServer):
             self._adopt_wav(session, wav)
         elif job.exists() and not wav.exists() and drop_dangling:
             job.unlink()
-            print(f"DROPPED {job} (missing wav)", flush=True)
+            print(f"DROPPED {redact_device_path(job)} (missing wav)", flush=True)
 
     def _adopt_wav(self, session, wav):
         """给旧写入顺序遗留的无 job WAV 补一条 job，避免孤儿音频。"""
@@ -380,7 +485,7 @@ class AudioServer(ThreadingHTTPServer):
         job_tmp = self._write_job_intent(session, frames, count, recovered=True)
         with self.lock:
             self._publish(job_tmp, session / JOB_NAME)
-        print(f"ADOPTED {wav} ({frames} frames)", flush=True)
+        print(f"ADOPTED {redact_device_path(wav)} ({frames} frames)", flush=True)
 
     def recover_pending(self):
         """启动时扫描数据目录，修复上次进程崩溃留下的半发布会话。"""
@@ -569,7 +674,44 @@ class AudioHandler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(3)
 
+    def handle_one_request(self):
+        """Time one request and emit exactly one structured log line."""
+        self._started = time.perf_counter()
+        self._status = None
+        self._sent_bytes = 0
+        try:
+            super().handle_one_request()
+        finally:
+            if self._status is not None:
+                self._log_request()
+
+    def _log_request(self):
+        print(json.dumps({
+            "event": "request",
+            "method": getattr(self, "command", None) or "-",
+            "path": redact_path(getattr(self, "path", "-")),
+            "status": self._status,
+            "duration_ms": round((time.perf_counter() - self._started) * 1000, 1),
+            "bytes": self._sent_bytes,
+        }, ensure_ascii=False), flush=True)
+
+    def log_request(self, code="-", size="-"):
+        # 只记录状态码；真正的输出在 handle_one_request 结束后统一发出。
+        try:
+            self._status = int(code)
+        except (TypeError, ValueError):
+            self._status = None
+
+    def log_message(self, format, *args):
+        # 兜底：框架自身的错误日志也可能带请求行，统一做路径脱敏。
+        try:
+            message = format % args
+        except (TypeError, ValueError):
+            message = str(format)
+        print(f"HTTP {redact_path(message)[:300]}", file=sys.stderr, flush=True)
+
     def reply(self, status):
+        self._sent_bytes = 0
         self.send_response(status)
         self.send_header("Content-Length", "0")
         if status != 204:
@@ -580,6 +722,7 @@ class AudioHandler(BaseHTTPRequestHandler):
     def reply_json(self, status, payload):
         """回一个 JSON 响应；客户端中途断开时只关连接，不让异常冒到线程外。"""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._sent_bytes = len(body)
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -648,6 +791,9 @@ class AudioHandler(BaseHTTPRequestHandler):
         raise ValueError("slice timed out")
 
     def do_GET(self):
+        if self.path.split("?", 1)[0] == "/healthz":
+            self.reply_json(200, self.server.health())
+            return
         if not self.authorized():
             return
         route = DEVICE_ROUTE.fullmatch(self.path)
@@ -703,10 +849,6 @@ class AudioHandler(BaseHTTPRequestHandler):
         except OSError as error:
             self.log_error("storage error: %s", error)
             self.reply(500)
-
-    def log_request(self, code="-", size="-"):
-        if str(code) != "204":
-            super().log_request(code, size)
 
 
 def local_key(output, create=False):

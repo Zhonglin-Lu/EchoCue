@@ -40,6 +40,7 @@ class ReceiverTest(unittest.TestCase):
         self.server.assembly_cv = threading.Condition()
         self.server.assemblies = set()
         self.server.sealing = set()
+        self.server.min_free_bytes = 0  # 单测不依赖宿主机剩余空间
 
     def post(self, suffix, chunks=None, key=None):
         path = f"/v1/audio/{self.device}/{self.session}/{suffix}"

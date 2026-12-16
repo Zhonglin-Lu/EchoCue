@@ -63,6 +63,7 @@ class DeviceApiTestCase(unittest.TestCase):
         self.server.output = self.root
         self.server.lock = threading.Lock()
         self.server.key = self.key
+        self.server.min_free_bytes = 0  # 设备接口用例不走音频落盘
 
     # ---------- 造数据 ----------
 
