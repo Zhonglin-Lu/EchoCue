@@ -194,6 +194,20 @@ class SettingsTest(unittest.TestCase):
         # 调用处显式传 False；settings 里不再携带这个没人消费的选项。
         self.assertNotIn("word_timestamps", asr_worker.transcribe_settings())
 
+    def test_vad_filter_defaults_off(self):
+        # 2026-12-16 实测：低电平远场录音在 VAD 开启时整段被吞、输出空文本。
+        self.assertFalse(asr_worker.transcribe_settings()["vad_filter"])
+
+    def test_vad_filter_explicit_value_is_recorded(self):
+        self.assertTrue(asr_worker.transcribe_settings(True)["vad_filter"])
+        self.assertFalse(asr_worker.transcribe_settings(False)["vad_filter"])
+
+    def test_vad_filter_flags(self):
+        parser = asr_worker.build_parser()
+        self.assertFalse(parser.parse_args(["--data", "."]).vad_filter)
+        self.assertTrue(parser.parse_args(["--data", ".", "--vad-filter"]).vad_filter)
+        self.assertFalse(parser.parse_args(["--data", ".", "--no-vad-filter"]).vad_filter)
+
 
 if __name__ == "__main__":
     unittest.main()

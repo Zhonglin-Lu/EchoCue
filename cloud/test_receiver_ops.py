@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -217,6 +218,91 @@ class RequestLogTest(OpsCase):
         combined = out.getvalue() + err.getvalue()
         self.assertNotIn(self.key, combined)
         self.assertNotIn("b" * 64, combined)
+
+
+class OrphanTest(OpsCase):
+    device = "98c377f835d4"
+    other_device = "abcdef012345"
+    other_session = "abcdefabcdefabcdefabcdef"
+
+    def make_session(self, device, session, files=0, job=False, wav=False):
+        path = self.root / device / session
+        path.mkdir(parents=True, exist_ok=True)
+        for index in range(files):
+            (path / f"{index:03d}.pcm").write_bytes(b"x" * 640)
+        if wav:
+            (self.root / device / f"{session}.wav").write_bytes(b"RIFF")
+        if job:
+            (path / "job.json").write_text("{}", encoding="utf-8")
+        return path
+
+    def test_report_orphans_is_read_only(self):
+        orphan = self.make_session(self.device, self.session_id, files=2)
+        self.make_session(self.other_device, self.other_session, files=1, job=True, wav=True)
+        self.make_session(self.other_device, "1" * 24, files=1, job=True)  # dangling job
+        self.make_session(self.other_device, "2" * 24)                     # empty dir
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = receiver.report_orphans(self.root)
+        self.assertEqual((result["count"], result["files"], result["bytes"]), (1, 2, 1280))
+        self.assertEqual(result["deleted"], 0)
+        self.assertTrue(orphan.exists())
+        text = out.getvalue()
+        self.assertIn("ORPHAN_SUMMARY count=1", text)
+        self.assertIn(f"{self.device[:6]}******", text)
+        self.assertNotIn(self.device, text)
+
+    def test_cleanup_requires_explicit_hours(self):
+        orphan = self.make_session(self.device, self.session_id, files=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = receiver.report_orphans(self.root)
+        self.assertEqual(result["deleted"], 0)
+        self.assertTrue(orphan.exists())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = receiver.report_orphans(self.root, cleanup_hours=24,
+                                             now=time.time() + 3600)
+        self.assertEqual(result["deleted"], 0)
+        self.assertTrue(orphan.exists())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = receiver.report_orphans(self.root, cleanup_hours=24,
+                                             now=time.time() + 25 * 3600)
+        self.assertEqual(result["deleted"], 1)
+        self.assertFalse(orphan.exists())
+
+    def test_health_counts_orphans(self):
+        self.make_session(self.device, self.session_id, files=1)
+        self.make_session(self.other_device, self.other_session, files=1, job=True, wav=True)
+        self.make_session(self.other_device, "3" * 24)
+        self.set_free(10**12)
+        status, body = self.get("/healthz")
+        payload = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["orphan_sessions"], 1)
+        self.assertEqual(payload["sessions_on_disk"], 3)
+
+    def test_report_orphans_cli_is_read_only(self):
+        orphan = self.make_session(self.device, self.session_id, files=1)
+        argv = ["receiver.py", "--output", str(self.root), "--report-orphans"]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(receiver.main(), 0)
+        self.assertTrue(orphan.exists())
+        self.assertFalse((self.root / "receiver.key").exists())
+
+    def test_cleanup_defaults_off_and_rejects_non_positive(self):
+        args = receiver.build_parser().parse_args(["--output", str(self.root)])
+        self.assertIsNone(args.cleanup_orphans_hours)
+        self.assertFalse(args.report_orphans)
+        args = receiver.build_parser().parse_args(
+            ["--output", str(self.root), "--report-orphans", "--cleanup-orphans-hours", "24"])
+        self.assertEqual(args.cleanup_orphans_hours, 24)
+        with mock.patch.object(sys, "argv",
+                               ["receiver.py", "--cleanup-orphans-hours", "0"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    receiver.main()
+        self.assertEqual(error.exception.code, 2)
 
 
 if __name__ == "__main__":

@@ -75,11 +75,15 @@ POST /v1/audio/<device>/<session>/finish/<count>/<frames>。
 任务数据落在 <output>/memories/<device>.json，由 cloud/store.py 管理。
 
 ================== 4) 运维接口 ==================
-GET /healthz 不需要鉴权，返回 uptime_seconds、data_free_bytes、sessions_on_disk 等
-计数，不含设备 id、密钥或文件路径。
+GET /healthz 不需要鉴权，返回 uptime_seconds、data_free_bytes、sessions_on_disk、
+orphan_sessions 等计数，不含设备 id、密钥或文件路径。
 磁盘低于 ECHOCUE_MIN_FREE_BYTES（默认 500 MB）时，新会话的 slice 与 finish 返回 503，
 已有会话继续收片与合成。请求日志为单行 JSON（method/path/status/duration_ms/bytes），
 路径中的设备 id 只保留前 6 位，64 位十六进制密钥会被脱敏。
+
+未 finish 且没有 job.json 的会话目录可用以下命令只读检查；只有显式给出小时数才会删除：
+    python3 receiver.py --output data --report-orphans
+    python3 receiver.py --output data --report-orphans --cleanup-orphans-hours 24
 """
 
 import argparse
@@ -111,6 +115,7 @@ KEY = re.compile(r"[a-f0-9]{64}")
 # 数据目录里只有 <session>.wav / <session>.tmp / <session>.part 属于接收端。
 SESSION_FILE = re.compile(r"[a-f0-9]{24}\.(?:wav|tmp|part)")
 SESSION_DIR = re.compile(r"[a-f0-9]{24}")
+DEVICE_DIR = re.compile(r"[a-f0-9]{12}")
 ACTIONS = ("confirm", "choose", "dismiss_request", "ack_reminder")
 MAX_ACTION_BYTES = 4096
 # 分片总超时：按最大分片大小换算，8 KiB/s 是仍接受的最低速率；
@@ -169,6 +174,84 @@ def redact_path(path):
     return safe[:200]
 
 
+def session_is_orphan(session):
+    """True for a session dir that has files but neither job.json nor a WAV.
+
+    A just-created empty dir is not counted; an upload in progress is (it has
+    slices but no finish yet), which is why the report prints file counts and
+    ages instead of deleting by default.
+    """
+    session = Path(session)
+    if session.is_symlink():
+        return False
+    if (session / JOB_NAME).exists() or session.with_suffix(".wav").exists():
+        return False
+    try:
+        return any(item.is_file() for item in session.iterdir())
+    except OSError:
+        return False
+
+
+def find_orphans(output):
+    """List unfinished session dirs with their size and newest file time."""
+    orphans = []
+    for session in sorted(Path(output).glob("*/*")):
+        if not session.is_dir() or session.is_symlink():
+            continue
+        if (not DEVICE_DIR.fullmatch(session.parent.name)
+                or not SESSION_DIR.fullmatch(session.name)
+                or not session_is_orphan(session)):
+            continue
+        try:
+            files = [item for item in session.iterdir() if item.is_file()]
+            stats = [item.stat() for item in files]
+        except OSError:
+            continue
+        if not files:
+            continue
+        orphans.append({
+            "device": session.parent.name,
+            "session": session.name,
+            "path": session,
+            "files": len(files),
+            "bytes": sum(stat.st_size for stat in stats),
+            "newest": max(stat.st_mtime for stat in stats),
+        })
+    return orphans
+
+
+def report_orphans(output, cleanup_hours=None, now=None):
+    """Report (and only if explicitly asked, delete) unfinished session dirs.
+
+    ``cleanup_hours=None`` is read-only. Age comes from the newest file in the
+    session, not the directory mtime, so a large upload is judged by its last
+    slice rather than when the directory happened to be created.
+    """
+    now = time.time() if now is None else now
+    orphans = find_orphans(output)
+    total_files = total_bytes = deleted = 0
+    for item in orphans:
+        age_hours = max(0.0, (now - item["newest"]) / 3600.0)
+        print(f"ORPHAN_SESSION device={short_device(item['device'])} "
+              f"session={item['session']} files={item['files']} bytes={item['bytes']} "
+              f"age_hours={age_hours:.1f}", flush=True)
+        total_files += item["files"]
+        total_bytes += item["bytes"]
+        if cleanup_hours is not None and age_hours >= cleanup_hours:
+            try:
+                shutil.rmtree(item["path"])
+            except OSError as error:
+                print(f"ORPHAN_DELETE_FAILED session={item['session']} "
+                      f"error={type(error).__name__}: {error}", flush=True)
+            else:
+                deleted += 1
+                print(f"ORPHAN_DELETED session={item['session']}", flush=True)
+    print(f"ORPHAN_SUMMARY count={len(orphans)} files={total_files} bytes={total_bytes} "
+          f"deleted={deleted} cleanup_hours={cleanup_hours}", flush=True)
+    return {"count": len(orphans), "files": total_files, "bytes": total_bytes,
+            "deleted": deleted}
+
+
 def task_model():
     """延迟导入任务模型与存储层：音频上传链路不依赖它们。"""
     import store
@@ -221,11 +304,17 @@ class AudioServer(ThreadingHTTPServer):
     def health(self):
         """Low-cost health payload: counts and bytes only, never ids or paths."""
         free, low = self.check_disk()
+        sessions = orphan_sessions = 0
         try:
-            sessions = sum(1 for item in self.output.glob("*/*")
-                           if item.is_dir() and SESSION_DIR.fullmatch(item.name))
+            for item in self.output.glob("*/*"):
+                if (item.is_dir() and not item.is_symlink()
+                        and SESSION_DIR.fullmatch(item.name)
+                        and DEVICE_DIR.fullmatch(item.parent.name)):
+                    sessions += 1
+                    if session_is_orphan(item):
+                        orphan_sessions += 1
         except OSError:
-            sessions = None
+            sessions = orphan_sessions = None
         uptime = 0.0 if self._started_at is None else time.monotonic() - self._started_at
         return {
             "status": "degraded" if low else "ok",
@@ -234,6 +323,7 @@ class AudioServer(ThreadingHTTPServer):
             "min_free_bytes": self.min_free_bytes,
             "disk_low": low,
             "sessions_on_disk": sessions,
+            "orphan_sessions": orphan_sessions,
             "active_sessions": len(self.assemblies),
         }
 
@@ -867,12 +957,27 @@ def local_key(output, create=False):
     return key
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--output", type=Path, default=Path("data"))
+    parser.add_argument("--report-orphans", action="store_true",
+                        help="list session dirs with files but no job.json/wav, then exit")
+    parser.add_argument("--cleanup-orphans-hours", type=float, default=None, metavar="HOURS",
+                        help="delete reported orphan sessions older than HOURS "
+                             "(default: off, never deletes)")
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
+    if args.cleanup_orphans_hours is not None and args.cleanup_orphans_hours <= 0:
+        parser.error("--cleanup-orphans-hours must be positive")
+    if args.report_orphans or args.cleanup_orphans_hours is not None:
+        report_orphans(args.output, cleanup_hours=args.cleanup_orphans_hours)
+        return 0
     try:
         with AudioServer((args.bind, args.port), args.output, local_key(args.output, create=True)) as server:
             server.recover_pending()

@@ -73,12 +73,18 @@ def transcribe_stub(wav, **_):
     return {"text": "", "segments": [], "model": "stub"}
 
 
-def transcribe_settings():
+def transcribe_settings(vad_filter=False):
     """Decode options used by the whisper backend.
 
     ``word_timestamps`` is absent on purpose: downstream only reads
     ``segments[].start/end/text``, so asking the model for word-level timings
     would add work nobody consumes.
+
+    ``vad_filter`` defaults off. On 2026-12-16 a 25 s low-level far-field TTS
+    recording produced an empty transcript with Silero VAD on, while the same
+    audio with VAD off produced text (CER 16% after digit normalization, 22%
+    strict). The effective value is returned here so transcript["settings"]
+    records what actually ran.
     """
     return {
         "language": "zh",
@@ -86,7 +92,7 @@ def transcribe_settings():
         "beam_size": 5,
         "temperature": 0.0,
         "condition_on_previous_text": False,
-        "vad_filter": True,
+        "vad_filter": bool(vad_filter),
         "initial_prompt": None,
         "hotwords": None,
     }
@@ -121,13 +127,14 @@ def load_model(model_dir=None, model_size="large-v3-turbo", device="cpu", comput
 
 
 def transcribe_whisper(wav, model_dir=None, model_size="large-v3-turbo", device="cpu",
-                       compute_type=None, **_):
+                       compute_type=None, vad_filter=False, **_):
     """Match the settings validated in the 2026-11-25 distance experiments.
 
     The WAV is decoded here and passed as a float32 array because feeding a file
     path to faster-whisper hit a PyAV read incompatibility on the original machine.
     The model is loaded before reading the audio so a load failure is never
-    mistaken for a bad WAV.
+    mistaken for a bad WAV. VAD is off unless the caller asks for it; see
+    ``transcribe_settings`` for the 2026-12-16 low-level recording case.
     """
     import wave
 
@@ -144,8 +151,8 @@ def transcribe_whisper(wav, model_dir=None, model_size="large-v3-turbo", device=
         samples = np.frombuffer(audio.readframes(audio.getnframes()),
                                 dtype="<i2").astype(np.float32) / 32768.0
 
-    settings = transcribe_settings()
-    # 显式关闭，不依赖库默认值；下游只用 segments 的 start/end/text。
+    settings = transcribe_settings(vad_filter)
+    # 显式关闭 word timestamps，不依赖库默认值；下游只用 segments 的 start/end/text。
     segments, info = model.transcribe(samples, word_timestamps=False, **settings)
     items = [{"start": round(item.start, 2), "end": round(item.end, 2), "text": item.text.strip()}
              for item in segments]
@@ -231,7 +238,7 @@ def handle(job_path, payload, backend, options):
     return True
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="receiver output directory")
     parser.add_argument("--backend", choices=sorted(BACKENDS), default="whisper")
@@ -246,7 +253,18 @@ def main():
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--compute-type", default=None,
                         help="defaults to int8 on CPU and int8_float16 on CUDA")
-    args = parser.parse_args()
+    vad = parser.add_mutually_exclusive_group()
+    vad.add_argument("--vad-filter", dest="vad_filter", action="store_true",
+                     help="enable Silero VAD (default: off; measured to drop low-level "
+                          "far-field recordings)")
+    vad.add_argument("--no-vad-filter", dest="vad_filter", action="store_false",
+                     help="disable Silero VAD (default)")
+    parser.set_defaults(vad_filter=False)
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
 
     if args.backend == "stub":
         print("WARNING: stub backend produces empty transcripts; use it only to check the pipeline",
@@ -257,6 +275,7 @@ def main():
         "model_size": args.model_size,
         "device": args.device,
         "compute_type": args.compute_type,
+        "vad_filter": args.vad_filter,
     }
     retried_failed = set()
     try:

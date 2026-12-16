@@ -2,8 +2,8 @@
   "scenario": "smoke",
   "ok": false,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/smoke",
-  "started": "2026-12-16T23:22:34",
-  "elapsed_s": 3.398,
+  "started": "2026-12-16T23:33:59",
+  "elapsed_s": 0.774,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -67,7 +67,7 @@
     {
       "name": "probe.partial.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/1f9d370d990f/5ca9937e49bb297fd29304f5.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf.wav"
     },
     {
       "name": "probe.partial.wav_params",
@@ -87,7 +87,7 @@
     {
       "name": "probe.partial.wav_digest",
       "ok": true,
-      "detail": "内容哈希 29ad39c5cd51314e 与上传字节不符"
+      "detail": "内容哈希 6358c77c64734071 与上传字节不符"
     },
     {
       "name": "probe.partial.pcm_parts",
@@ -107,7 +107,7 @@
     {
       "name": "probe.out_of_order.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/3c6379b484a7/1ebb6bf5e9ce25edc6021fff.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43.wav"
     },
     {
       "name": "probe.out_of_order.wav_params",
@@ -127,7 +127,7 @@
     {
       "name": "probe.out_of_order.wav_digest",
       "ok": true,
-      "detail": "内容哈希 3acb713f8d79cd26 与上传字节不符"
+      "detail": "内容哈希 f8834b3b1b377892 与上传字节不符"
     },
     {
       "name": "probe.out_of_order.pcm_parts",
@@ -157,7 +157,7 @@
     {
       "name": "audio.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e.wav"
     },
     {
       "name": "audio.wav_params",
@@ -177,7 +177,7 @@
     {
       "name": "audio.wav_digest",
       "ok": true,
-      "detail": "内容哈希 1221fcd4ec37ccb4 与上传字节不符"
+      "detail": "内容哈希 283ede726b787824 与上传字节不符"
     },
     {
       "name": "audio.pcm_parts",
@@ -192,7 +192,7 @@
     {
       "name": "audio.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
     },
     {
       "name": "audio.job_fields",
@@ -211,12 +211,12 @@
     {
       "name": "asr.exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/1f9d370d990f/5ca9937e49bb297fd29304f5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/3c6379b484a7/1ebb6bf5e9ce25edc6021fff/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/548091e065ea/3c343c15d3d1489b8d599749/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d/transcript.json (0.0 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/9e95308e752b/0a532d0f99ae5ebc876c5be5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e/transcript.json (0.0 s)"
     },
     {
       "name": "asr.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
     },
     {
       "name": "asr.job_fields",
@@ -235,7 +235,7 @@
     {
       "name": "asr.transcript_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e"
     },
     {
       "name": "asr.transcript_stub",
@@ -266,23 +266,23 @@
       "name": "poll.reminder_for_overdue",
       "ok": true,
       "detail": [
-        "t_d9d1d7d477c3"
+        "t_5a4ce925f9e2"
       ]
     },
     {
       "name": "action.confirm_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'confirm', 'state': 'confirmed', 'task_id': 't_cbe539652ea5', 'due_version': 1}"
+      "detail": "HTTP 200 {'action': 'confirm', 'state': 'confirmed', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
     },
     {
       "name": "action.confirm_idempotent",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'confirm', 'state': 'already_confirmed', 'task_id': 't_cbe539652ea5', 'due_version': 1}"
+      "detail": "HTTP 200 {'action': 'confirm', 'state': 'already_confirmed', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
     },
     {
       "name": "action.confirm_stale_version_409",
       "ok": true,
-      "detail": "HTTP 409 {'error': 'stale due_version', 'task_id': 't_cbe539652ea5', 'due_version': 1}"
+      "detail": "HTTP 409 {'error': 'stale due_version', 'task_id': 't_f15bc804fb41', 'due_version': 1}"
     },
     {
       "name": "action.confirm_unknown_task_404",
@@ -297,27 +297,27 @@
     {
       "name": "action.choose_applied",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'choose', 'state': 'applied', 'request_id': 'r_d9f0ae97b289', 'task_id': 't_45700b6e6188', 'due': '下周一晚上八点', 'due_at': '2026-12-22T23:22:36', 'due_version': 2}"
+      "detail": "HTTP 200 {'action': 'choose', 'state': 'applied', 'request_id': 'r_5bd5279ad69a', 'task_id': 't_bc9091acdd03', 'due': '下周一晚上八点', 'due_at': '2026-12-22T23:33:59', 'due_version': 2}"
     },
     {
       "name": "action.choose_twice_409",
       "ok": true,
-      "detail": "HTTP 409 {'error': 'request is applied', 'request_id': 'r_d9f0ae97b289'}"
+      "detail": "HTTP 409 {'error': 'request is applied', 'request_id': 'r_5bd5279ad69a'}"
     },
     {
       "name": "action.dismiss_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'dismissed', 'request_id': 'r_954543ef7753'}"
+      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'dismissed', 'request_id': 'r_abaa56477c32'}"
     },
     {
       "name": "action.dismiss_idempotent",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'already_dismissed', 'request_id': 'r_954543ef7753'}"
+      "detail": "HTTP 200 {'action': 'dismiss_request', 'state': 'already_dismissed', 'request_id': 'r_abaa56477c32'}"
     },
     {
       "name": "action.ack_reminder_200",
       "ok": true,
-      "detail": "HTTP 200 {'action': 'ack_reminder', 'state': 'acked', 'task_id': 't_d9d1d7d477c3', 'due_version': 1, 'acked_at': 1797434557.246453}"
+      "detail": "HTTP 200 {'action': 'ack_reminder', 'state': 'acked', 'task_id': 't_5a4ce925f9e2', 'due_version': 1, 'acked_at': 1797435239.6580713}"
     },
     {
       "name": "action.ack_idempotent",
@@ -329,10 +329,10 @@
       "ok": true,
       "detail": [
         {
-          "task_id": "t_d9d1d7d477c3",
+          "task_id": "t_5a4ce925f9e2",
           "content": "复习线性代数第三章",
           "due": "今天",
-          "due_at": "2026-12-16T23:20:36",
+          "due_at": "2026-12-16T23:31:59",
           "due_version": 1,
           "owner": "self"
         }
@@ -342,7 +342,7 @@
       "name": "poll.done_task_not_candidate",
       "ok": true,
       "detail": [
-        "t_cbe539652ea5"
+        "t_f15bc804fb41"
       ]
     },
     {
@@ -358,7 +358,7 @@
         "reminder": {
           "state": "fired",
           "version": 1,
-          "fired_at": 1797434557.253371
+          "fired_at": 1797435239.664253
         }
       }
     }
@@ -378,7 +378,7 @@
     },
     {
       "name": "reminder.disconnect_probe",
-      "detail": "任务 t_1b683e4a0b4a 的提醒在设备掉线的那次 poll 中已置为 fired，再次 poll 不再返回（at-most-once，无重发）"
+      "detail": "任务 t_3631aa6326d2 的提醒在设备掉线的那次 poll 中已置为 fired，再次 poll 不再返回（at-most-once，无重发）"
     }
   ],
   "metrics": {
@@ -389,16 +389,16 @@
       "reminders": 0
     },
     "upload": {
-      "device": "a5a0b86924a6",
-      "session": "e2e64b2763fdcd75e293d28d",
+      "device": "fba6381735be",
+      "session": "87e60ddcc77ae67f2dc4175e",
       "frames": 3000,
       "slices": 6,
       "frames_per_slice": 500,
       "bytes": 1920000,
       "audio_seconds": 60.0,
-      "elapsed": 0.016,
-      "throughput_bytes_per_s": 123301268.2,
-      "realtime_factor": 0.0003,
+      "elapsed": 0.1,
+      "throughput_bytes_per_s": 19264362.0,
+      "realtime_factor": 0.0017,
       "retry_count": 0,
       "slice_detail": [
         {
@@ -407,7 +407,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.003,
-          "at": 1797434556.825,
+          "at": 1797435239.414,
           "failures": []
         },
         {
@@ -415,8 +415,8 @@
           "frames": 500,
           "status": 204,
           "attempts": 1,
-          "seconds": 0.003,
-          "at": 1797434556.828,
+          "seconds": 0.002,
+          "at": 1797435239.416,
           "failures": []
         },
         {
@@ -425,7 +425,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.002,
-          "at": 1797434556.831,
+          "at": 1797435239.418,
           "failures": []
         },
         {
@@ -434,7 +434,7 @@
           "status": 204,
           "attempts": 1,
           "seconds": 0.002,
-          "at": 1797434556.833,
+          "at": 1797435239.42,
           "failures": []
         },
         {
@@ -442,8 +442,8 @@
           "frames": 500,
           "status": 204,
           "attempts": 1,
-          "seconds": 0.002,
-          "at": 1797434556.836,
+          "seconds": 0.046,
+          "at": 1797435239.467,
           "failures": []
         },
         {
@@ -451,8 +451,8 @@
           "frames": 500,
           "status": 204,
           "attempts": 1,
-          "seconds": 0.002,
-          "at": 1797434556.838,
+          "seconds": 0.044,
+          "at": 1797435239.511,
           "failures": []
         }
       ]
@@ -468,7 +468,7 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/1f9d370d990f/5ca9937e49bb297fd29304f5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/3c6379b484a7/1ebb6bf5e9ce25edc6021fff/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/548091e065ea/3c343c15d3d1489b8d599749/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/a5a0b86924a6/e2e64b2763fdcd75e293d28d/transcript.json (0.0 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/947dc8059f40/dc71bc2fa45e677fad4d93cf/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/9e95308e752b/0a532d0f99ae5ebc876c5be5/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/e2de0236c871/207d84c15fefcd68306b4f43/transcript.json (0.0 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/smoke/fba6381735be/87e60ddcc77ae67f2dc4175e/transcript.json (0.0 s)",
       "stderr": ""
     },
     "poll.first": {
@@ -477,19 +477,19 @@
       "reminders": 1
     },
     "reschedule": {
-      "task_id": "t_45700b6e6188",
+      "task_id": "t_bc9091acdd03",
       "due": "下周一晚上八点",
-      "due_at": "2026-12-22T23:22:36",
+      "due_at": "2026-12-22T23:33:59",
       "due_version": 2
     },
     "store.after_actions": {
       "tasks": [
         {
-          "id": "t_cbe539652ea5",
+          "id": "t_f15bc804fb41",
           "content": "周三前提交数据结构实验报告",
           "status": "confirmed",
           "due": "周三",
-          "due_at": "2026-12-18T23:22:36",
+          "due_at": "2026-12-18T23:33:59",
           "due_version": 1,
           "reminder": {
             "state": "armed",
@@ -498,11 +498,11 @@
           }
         },
         {
-          "id": "t_45700b6e6188",
+          "id": "t_bc9091acdd03",
           "content": "周五前提交算法实验报告",
           "status": "pending",
           "due": "下周一晚上八点",
-          "due_at": "2026-12-22T23:22:36",
+          "due_at": "2026-12-22T23:33:59",
           "due_version": 2,
           "reminder": {
             "state": "armed",
@@ -511,37 +511,37 @@
           }
         },
         {
-          "id": "t_d9d1d7d477c3",
+          "id": "t_5a4ce925f9e2",
           "content": "复习线性代数第三章",
           "status": "pending",
           "due": "今天",
-          "due_at": "2026-12-16T23:20:36",
+          "due_at": "2026-12-16T23:31:59",
           "due_version": 1,
           "reminder": {
             "state": "fired",
             "version": 1,
-            "fired_at": 1797434557.225346,
-            "acked_at": 1797434557.2481928
+            "fired_at": 1797435239.638861,
+            "acked_at": 1797435239.659512
           }
         }
       ],
       "requests": [
         {
-          "id": "r_d9f0ae97b289",
+          "id": "r_5bd5279ad69a",
           "state": "applied",
           "referent": "实验报告",
           "new_due": "下周一晚上八点",
-          "resolved_task_id": "t_45700b6e6188"
+          "resolved_task_id": "t_bc9091acdd03"
         },
         {
-          "id": "r_954543ef7753",
+          "id": "r_abaa56477c32",
           "state": "dismissed",
           "referent": "实验报告",
           "new_due": "下周三下午三点",
           "resolved_task_id": null
         },
         {
-          "id": "r_16e81dbcf976",
+          "id": "r_bc5b61a8ff5d",
           "state": "needs_choice",
           "referent": "实验报告",
           "new_due": "下周五上午十点",
