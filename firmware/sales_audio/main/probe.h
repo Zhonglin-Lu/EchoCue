@@ -2,9 +2,11 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "ring_buffer.h"
 
 enum {
     SAMPLE_RATE = 16000,
@@ -12,7 +14,13 @@ enum {
     FRAMES_PER_SECOND = 50,
     FRAMES_PER_SLICE = 500,
     MAX_SECONDS = 1800,
-    BUFFER_FRAMES = 24,
+    // 连续收音的环形缓冲：64 帧 × 640 B = 40 KB = 1.28 s。
+    // 无 PSRAM，缓冲再大就会挤压 Wi-Fi/HTTP；当日志显示 heap 余量充足时可再调。
+    RING_FRAMES = 64,
+    // 会话轮转：5 分钟 = 15000 帧 = 30 片 × 10 s。
+    SESSION_SECONDS = 300,
+    SESSION_FRAMES = SESSION_SECONDS * FRAMES_PER_SECOND,
+    UPLOAD_RETRY_ATTEMPTS = 3,
 };
 
 typedef struct {
@@ -31,11 +39,12 @@ typedef enum {
 } probe_error_t;
 
 typedef struct {
-    QueueHandle_t frames;
+    ring_buffer_t frames;   // 满时覆盖最旧帧，不再让采集失败
     char id[25];
     unsigned duration;
     unsigned gain;
     bool alc;
+    bool continuous;        // 常开录音：采集不设时长上限
     atomic_bool stop;
     atomic_bool capture_done;
     atomic_bool upload_done;
@@ -48,7 +57,9 @@ typedef struct {
     atomic_uint rms;
     atomic_uint overruns;
     atomic_uint read_errors;
-    atomic_uint queue_drops;
+    atomic_uint ring_overwrites;   // 缓冲满被覆盖的最旧帧数
+    atomic_uint session_rotations; // 会话轮转次数（5 分钟边界 + 异常重建）
+    atomic_uint session_aborts;    // 网络异常放弃上传会话的次数（采集不停）
 } probe_session_t;
 
 extern probe_config_t probe_config;
@@ -56,6 +67,17 @@ extern probe_session_t probe_session;
 extern char probe_device[13];
 void probe_fail(probe_error_t error);
 void probe_upload_task(void *arg);
+
+// 环形缓冲的临界区封装：生产者是采集任务，消费者是上传任务。
+bool probe_ring_push(const audio_frame_t *frame);
+bool probe_ring_pop(audio_frame_t *frame);
+size_t probe_ring_count(void);
+uint32_t probe_ring_overwrites(void);
+void probe_ring_reset(void);
+
+// 当前上传会话 id 与轮转。轮转只在上传任务里调用。
+void probe_session_id(char *out, size_t capacity);
+void probe_rotate_session(const char *reason);
 
 // 供轮询 / 响铃任务读取，不暴露内部静态量。
 bool probe_wifi_ok(void);

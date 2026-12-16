@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# 主机单测：只覆盖纯逻辑（环形缓冲 / 会话轮转），不需要 ESP-IDF。
+#
+# 用法：
+#   bash firmware/tests/run_host_tests.sh
+# 依赖：gcc（Windows 可用 Git Bash + mingw-w64 的 gcc，或 WSL）。
+set -euo pipefail
+
+cd "$(dirname "$0")"
+CC=${CC:-gcc}
+CFLAGS="-std=c11 -Wall -Wextra -Werror -O2 -UNDEBUG -I../sales_audio/main"
+mkdir -p build
+
+$CC $CFLAGS test_ring_buffer.c ../sales_audio/main/ring_buffer.c -o build/test_ring_buffer
+$CC $CFLAGS test_session_rotation.c ../sales_audio/main/session_rotation.c -o build/test_session_rotation
+
+./build/test_ring_buffer
+./build/test_session_rotation
+echo "host tests: all passed"

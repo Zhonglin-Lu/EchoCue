@@ -55,6 +55,13 @@ static TaskHandle_t capture_task_handle;
 static TaskHandle_t upload_task_handle;
 static QueueHandle_t buttons;
 
+// 连续收音：环形缓冲存储与临界区。64 帧 × 640 B = 40 KB 静态 BSS。
+// 上传任务只在这块缓冲上消费，满了由采集侧覆盖最旧帧，不再让会话失败。
+static audio_frame_t s_ring_slots[RING_FRAMES];
+static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_id_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool continuous_mode;   // 串口 cont 1 打开，默认关闭
+
 typedef struct {
     bsp_btn_t button;
     bsp_btn_ev_t kind;
@@ -99,6 +106,64 @@ static atomic_bool chime_stop;
 
 bool probe_wifi_ok(void) { return atomic_load(&wifi_ready); }
 bool probe_recording(void) { return active; }
+
+// ---- 环形缓冲 / 会话 id 的临界区封装 ----
+// ESP32-C3 是单核，但采集与上传两个任务会互相抢占；640 B 的 memcpy 必须
+// 在临界区里完成，否则消费者可能读到写了一半的槽位。
+
+bool probe_ring_push(const audio_frame_t *frame) {
+    portENTER_CRITICAL(&s_ring_lock);
+    bool fresh = ring_buffer_push(&probe_session.frames, frame);
+    portEXIT_CRITICAL(&s_ring_lock);
+    return fresh;
+}
+
+bool probe_ring_pop(audio_frame_t *frame) {
+    portENTER_CRITICAL(&s_ring_lock);
+    bool got = ring_buffer_pop(&probe_session.frames, frame);
+    portEXIT_CRITICAL(&s_ring_lock);
+    return got;
+}
+
+size_t probe_ring_count(void) {
+    portENTER_CRITICAL(&s_ring_lock);
+    size_t count = ring_buffer_count(&probe_session.frames);
+    portEXIT_CRITICAL(&s_ring_lock);
+    return count;
+}
+
+uint32_t probe_ring_overwrites(void) {
+    portENTER_CRITICAL(&s_ring_lock);
+    uint32_t count = ring_buffer_overwrites(&probe_session.frames);
+    portEXIT_CRITICAL(&s_ring_lock);
+    return count;
+}
+
+void probe_ring_reset(void) {
+    portENTER_CRITICAL(&s_ring_lock);
+    ring_buffer_reset(&probe_session.frames);
+    portEXIT_CRITICAL(&s_ring_lock);
+}
+
+void probe_session_id(char *out, size_t capacity) {
+    if (!out || !capacity) return;
+    portENTER_CRITICAL(&s_id_lock);
+    snprintf(out, capacity, "%s", probe_session.id);
+    portEXIT_CRITICAL(&s_id_lock);
+}
+
+void probe_rotate_session(const char *reason) {
+    uint32_t random[3];
+    char id[sizeof(probe_session.id)];
+    esp_fill_random(random, sizeof(random));
+    portENTER_CRITICAL(&s_id_lock);
+    snprintf(probe_session.id, sizeof(probe_session.id), "%08lx%08lx%08lx",
+             (unsigned long)random[0], (unsigned long)random[1], (unsigned long)random[2]);
+    snprintf(id, sizeof(id), "%s", probe_session.id);
+    portEXIT_CRITICAL(&s_id_lock);
+    atomic_fetch_add(&probe_session.session_rotations, 1);
+    ESP_LOGI(TAG, "SESSION_ROTATE id=%s reason=%s", id, reason ? reason : "?");
+}
 
 void probe_fail(probe_error_t error) {
     unsigned expected = PROBE_OK;
@@ -172,8 +237,11 @@ static void capture_session(void) {
     unsigned peak = 0;
     unsigned near_clip = 0;
     unsigned full_scale = 0;
-    unsigned limit = probe_session.duration * FRAMES_PER_SECOND;
-    for (unsigned i = 0; i < limit && !atomic_load(&probe_session.stop); ++i) {
+    // 常开模式下不设上限，直到长按 stop；普通录音仍受 duration 限制。
+    uint32_t limit = probe_session.continuous ? UINT32_MAX
+                                              : probe_session.duration * FRAMES_PER_SECOND;
+    uint32_t next_overwrite_log = 0;
+    for (uint32_t i = 0; i < limit && !atomic_load(&probe_session.stop); ++i) {
         if (!read_frame(&frame)) break;
         unsigned overruns = bsp_audio_probe_overruns() - initial_overruns;
         atomic_store(&probe_session.overruns, overruns);
@@ -189,10 +257,15 @@ static void capture_session(void) {
             full_scale += sample == INT16_MAX || sample == INT16_MIN;
             power += (uint32_t)(sample * sample);
         }
-        if (xQueueSend(probe_session.frames, &frame, 0) != pdTRUE) {
-            atomic_fetch_add(&probe_session.queue_drops, 1);
-            probe_fail(PROBE_QUEUE);
-            break;
+        // 缓冲满只丢最旧帧，绝不终止采集；计数用于判断链路是否长期跟不上。
+        if (!probe_ring_push(&frame)) {
+            uint32_t dropped = probe_ring_overwrites();
+            atomic_store(&probe_session.ring_overwrites, dropped);
+            if (dropped >= next_overwrite_log) {
+                ESP_LOGW(TAG, "RING_OVERWRITE dropped=%u heap=%u", (unsigned)dropped,
+                         (unsigned)esp_get_free_heap_size());
+                next_overwrite_log = dropped + FRAMES_PER_SECOND;  // 最多每秒一行
+            }
         }
         atomic_store(&probe_session.captured, i + 1);
         atomic_store(&probe_session.peak, peak);
@@ -298,19 +371,25 @@ static void chime_task(void *arg) {
 static void serial_status(const char *kind) {
     unsigned heap = esp_get_free_heap_size();
     unsigned largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char id[sizeof(probe_session.id)];
+    probe_session_id(id, sizeof(id));
     ESP_LOGI(TAG, "%s id=%s wifi=%u pga=%u alc=%u frames=%u slices=%u peak=%u rms_1s=%u "
-             "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u queue_drops=%u queue_high=%u "
+             "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u ring_overwrites=%u "
+             "ring_high=%u rotations=%u session_aborts=%u "
              "heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
-             kind, probe_session.id, atomic_load(&wifi_ready), gain_db, alc_enabled,
+             kind, id, atomic_load(&wifi_ready), gain_db, alc_enabled,
              atomic_load(&probe_session.captured), atomic_load(&probe_session.uploaded),
              atomic_load(&probe_session.peak), atomic_load(&probe_session.rms),
              atomic_load(&probe_session.clipped), atomic_load(&probe_session.full_scale),
              atomic_load(&probe_session.overruns), atomic_load(&probe_session.read_errors),
-             atomic_load(&probe_session.queue_drops), queue_high, heap, min_free, largest, min_largest,
+             atomic_load(&probe_session.ring_overwrites), queue_high,
+             atomic_load(&probe_session.session_rotations),
+             atomic_load(&probe_session.session_aborts),
+             heap, min_free, largest, min_largest,
              show_battery, show_mv, errors[atomic_load(&probe_session.error)]);
 }
 
-static void begin_session(unsigned seconds) {
+static void begin_session(unsigned seconds, bool continuous) {
     if (active) return;
     if (!atomic_load(&wifi_ready)) {
         ESP_LOGW(TAG, "Start blocked: Wi-Fi is not ready");
@@ -320,12 +399,15 @@ static void begin_session(unsigned seconds) {
     atomic_store(&chime_stop, true);
     uint32_t random[3];
     esp_fill_random(random, sizeof(random));
+    portENTER_CRITICAL(&s_id_lock);
     snprintf(probe_session.id, sizeof(probe_session.id), "%08lx%08lx%08lx",
              (unsigned long)random[0], (unsigned long)random[1], (unsigned long)random[2]);
+    portEXIT_CRITICAL(&s_id_lock);
     probe_session.duration = seconds;
     probe_session.gain = gain_db;
     probe_session.alc = alc_enabled;
-    xQueueReset(probe_session.frames);
+    probe_session.continuous = continuous;
+    probe_ring_reset();
     atomic_store(&probe_session.stop, false);
     atomic_store(&probe_session.capture_done, false);
     atomic_store(&probe_session.upload_done, false);
@@ -338,7 +420,9 @@ static void begin_session(unsigned seconds) {
     atomic_store(&probe_session.rms, 0);
     atomic_store(&probe_session.overruns, 0);
     atomic_store(&probe_session.read_errors, 0);
-    atomic_store(&probe_session.queue_drops, 0);
+    atomic_store(&probe_session.ring_overwrites, 0);
+    atomic_store(&probe_session.session_rotations, 0);
+    atomic_store(&probe_session.session_aborts, 0);
     start_us = esp_timer_get_time();
     min_free = esp_get_free_heap_size();
     min_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -346,6 +430,7 @@ static void begin_session(unsigned seconds) {
     active = true;
     have_result = false;
     esp_wifi_set_ps(WIFI_PS_NONE);
+    ESP_LOGI(TAG, "SESSION_START continuous=%u seconds=%u", (unsigned)continuous, seconds);
     serial_status("START");
     xTaskNotifyGive(upload_task_handle);
     xTaskNotifyGive(capture_task_handle);
@@ -372,7 +457,7 @@ static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *user) {
 
 static void toggle_recording(void) {
     if (active) atomic_store(&probe_session.stop, true);
-    else begin_session(MAX_SECONDS);
+    else begin_session(MAX_SECONDS, continuous_mode);
 }
 
 // ---- 页面优先级与按键语义 ----
@@ -816,7 +901,7 @@ static void load_config(void) {
 }
 
 static void command(const char *line) {
-    unsigned seconds, gain, alc, button_id, event_id;
+    unsigned seconds, gain, alc, button_id, event_id, cont;
     char extra;
     if (!strcmp(line, "status")) {
         serial_status("STATUS");
@@ -871,7 +956,18 @@ static void command(const char *line) {
         remind_debug_apply(line + 7);
     } else if (sscanf(line, "record %u%c", &seconds, &extra) == 1 &&
                seconds && seconds <= MAX_SECONDS) {
-        begin_session(seconds);
+        begin_session(seconds, false);
+    } else if (sscanf(line, "cont %u%c", &cont, &extra) == 1 && cont <= 1) {
+        if (cont && !continuous_mode) {
+            continuous_mode = true;
+            ESP_LOGI(TAG, "CONT_ON");
+            if (!active) begin_session(MAX_SECONDS, true);
+        } else if (!cont && continuous_mode) {
+            continuous_mode = false;
+            ESP_LOGI(TAG, "CONT_OFF");
+            // 只停常开会话；record 命令起的普通录音不受影响。
+            if (active && probe_session.continuous) atomic_store(&probe_session.stop, true);
+        }
     } else if (!active && sscanf(line, "gain %u %u%c", &gain, &alc, &extra) == 2 &&
                gain <= 42 && gain % 6 == 0 && alc <= 1) {
         gain_db = gain;
@@ -892,8 +988,8 @@ static void command(const char *line) {
             ESP_LOGE(TAG, "SETUP_ERROR");
         }
     } else {
-        ESP_LOGW(TAG, "Commands: status | record 1..1800 | stop | gain 0..42 (step 6) 0/1 | setup | "
-                 "poll | pollstatus | btn | btnsim <btn> <ev> | shot | inject <json>");
+        ESP_LOGW(TAG, "Commands: status | record 1..1800 | cont 0/1 | stop | gain 0..42 (step 6) 0/1 | "
+                 "setup | poll | pollstatus | btn | btnsim <btn> <ev> | shot | inject <json>");
     }
 }
 
@@ -925,7 +1021,7 @@ static void sample_heap(void) {
     if (!active) return;
     unsigned heap = esp_get_free_heap_size();
     unsigned largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    unsigned queued = uxQueueMessagesWaiting(probe_session.frames);
+    unsigned queued = (unsigned)probe_ring_count();
     if (heap < min_free) min_free = heap;
     if (largest < min_largest) min_largest = largest;
     if (queued > queue_high) queue_high = queued;
@@ -947,8 +1043,8 @@ void app_main(void) {
 
     audio_mutex = xSemaphoreCreateMutex();
     buttons = xQueueCreate(8, sizeof(button_event_t));
-    probe_session.frames = xQueueCreate(BUFFER_FRAMES, sizeof(audio_frame_t));
-    if (!audio_mutex || !buttons || !probe_session.frames ||
+    ring_buffer_init(&probe_session.frames, s_ring_slots, RING_FRAMES, sizeof(audio_frame_t));
+    if (!audio_mutex || !buttons ||
         xTaskCreate(capture_task, "audio_capture", 4608, NULL, 8, &capture_task_handle) != pdPASS ||
         xTaskCreate(probe_upload_task, "audio_upload", 6144, NULL, 6, &upload_task_handle) != pdPASS ||
         xTaskCreate(chime_task, "todo_chime", 3072, NULL, 7, &chime_task_handle) != pdPASS) {
