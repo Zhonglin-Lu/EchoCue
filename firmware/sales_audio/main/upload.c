@@ -4,6 +4,7 @@
 #include <string.h>
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "session_rotation.h"
@@ -166,6 +167,8 @@ static void upload_session(void) {
             continue;
         }
 
+        // 计时覆盖“建连 + 重试 + 发送 + 204 等待”，供验收脚本算中位数/p95。
+        int64_t slice_started_us = esp_timer_get_time();
         // 连接阶段重试：此时还没有消费任何帧，重试不会丢音频。
         esp_http_client_handle_t client = NULL;
         bool opened = false;
@@ -253,6 +256,9 @@ static void upload_session(void) {
             if (atomic_load(&probe_session.capture_done)) break;
             continue;
         }
+
+        ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u ms=%u", sequence, in_slice,
+                 (unsigned)((esp_timer_get_time() - slice_started_us) / 1000));
 
         if (!session_turn_commit(&turn, in_slice)) {
             // 理论上被 must_rotate 挡住；真出现说明计数错乱，保守放弃会话。
