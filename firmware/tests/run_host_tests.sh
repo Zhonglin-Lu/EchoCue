@@ -13,7 +13,9 @@ mkdir -p build
 
 $CC $CFLAGS test_ring_buffer.c ../sales_audio/main/ring_buffer.c -o build/test_ring_buffer
 $CC $CFLAGS test_session_rotation.c ../sales_audio/main/session_rotation.c -o build/test_session_rotation
+$CC $CFLAGS sim_ring_drops.c ../sales_audio/main/ring_buffer.c -o build/sim_ring_drops
 
 ./build/test_ring_buffer
 ./build/test_session_rotation
+./build/sim_ring_drops
 echo "host tests: all passed"
