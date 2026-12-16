@@ -182,7 +182,7 @@ def check_worker():
         code, out, err = worker(data)
         status = read_json(job).get("status")
         record("worker 回收卡死的 processing 任务并重新完成",
-               code == 0 and status == "done" and "TRANSCRIBED" in out,
+               code == 0 and status == "done" and ("TRANSCRIBED" in out or "SKIPPED" in out),
                f"返回码 {code}，job status={status!r}，stdout={out.strip()!r}")
 
     with tempfile.TemporaryDirectory() as data:

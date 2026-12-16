@@ -5,6 +5,8 @@ job, transcribes the WAV next to the session directory and writes transcript.jso
 """
 
 import argparse
+import hashlib
+import importlib.metadata
 import json
 import time
 from pathlib import Path
@@ -13,6 +15,20 @@ JOB_NAME = "job.json"
 TRANSCRIPT_NAME = "transcript.json"
 MAX_ATTEMPTS = 3
 STALE_SECONDS = 600
+_MODELS = {}
+
+
+class ModelLoadError(RuntimeError):
+    """模型加载失败：worker 必须退出，交给 systemd 重启，而不是按任务重试。"""
+
+
+def file_sha256(path):
+    """Return the SHA-256 of the WAV on disk, used to skip duplicate decoding."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def read_json(path):
@@ -57,18 +73,70 @@ def transcribe_stub(wav, **_):
     return {"text": "", "segments": [], "model": "stub"}
 
 
+def transcribe_settings():
+    """Decode options used by the whisper backend.
+
+    ``word_timestamps`` is absent on purpose: downstream only reads
+    ``segments[].start/end/text``, so asking the model for word-level timings
+    would add work nobody consumes.
+    """
+    return {
+        "language": "zh",
+        "task": "transcribe",
+        "beam_size": 5,
+        "temperature": 0.0,
+        "condition_on_previous_text": False,
+        "vad_filter": True,
+        "initial_prompt": None,
+        "hotwords": None,
+    }
+
+
+def _construct_model(model, device, compute_type):
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(model, device=device, compute_type=compute_type, num_workers=1)
+
+
+def load_model(model_dir=None, model_size="large-v3-turbo", device="cpu", compute_type=None):
+    """Load and cache the whisper model once per worker process.
+
+    A load failure raises ModelLoadError so the caller can exit instead of
+    marking every pending job as failed.
+    """
+    if compute_type is None:
+        compute_type = "int8_float16" if device == "cuda" else "int8"
+    key = (model_dir or model_size, device, compute_type)
+    model = _MODELS.get(key)
+    if model is not None:
+        return model
+    print(f"MODEL_LOADING {key[0]} device={device} compute_type={compute_type}", flush=True)
+    try:
+        model = _construct_model(key[0], device, compute_type)
+    except Exception as error:
+        raise ModelLoadError(f"{type(error).__name__}: {error}") from error
+    _MODELS[key] = model
+    print(f"MODEL_READY {key[0]} device={device}", flush=True)
+    return model
+
+
 def transcribe_whisper(wav, model_dir=None, model_size="large-v3-turbo", device="cpu",
                        compute_type=None, **_):
     """Match the settings validated in the 2026-11-25 distance experiments.
 
     The WAV is decoded here and passed as a float32 array because feeding a file
     path to faster-whisper hit a PyAV read incompatibility on the original machine.
+    The model is loaded before reading the audio so a load failure is never
+    mistaken for a bad WAV.
     """
-    import importlib.metadata
     import wave
 
+    if compute_type is None:
+        compute_type = "int8_float16" if device == "cuda" else "int8"
+    model = load_model(model_dir=model_dir, model_size=model_size, device=device,
+                       compute_type=compute_type)
+
     import numpy as np
-    from faster_whisper import WhisperModel
 
     with wave.open(str(wav), "rb") as audio:
         if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (16000, 1, 2):
@@ -76,23 +144,9 @@ def transcribe_whisper(wav, model_dir=None, model_size="large-v3-turbo", device=
         samples = np.frombuffer(audio.readframes(audio.getnframes()),
                                 dtype="<i2").astype(np.float32) / 32768.0
 
-    settings = {
-        "language": "zh",
-        "task": "transcribe",
-        "beam_size": 5,
-        "temperature": 0.0,
-        "condition_on_previous_text": False,
-        "vad_filter": True,
-        "word_timestamps": True,
-        "initial_prompt": None,
-        "hotwords": None,
-    }
-    if compute_type is None:
-        compute_type = "int8_float16" if device == "cuda" else "int8"
-
-    model = WhisperModel(model_dir or model_size, device=device, compute_type=compute_type,
-                         num_workers=1)
-    segments, info = model.transcribe(samples, **settings)
+    settings = transcribe_settings()
+    # 显式关闭，不依赖库默认值；下游只用 segments 的 start/end/text。
+    segments, info = model.transcribe(samples, word_timestamps=False, **settings)
     items = [{"start": round(item.start, 2), "end": round(item.end, 2), "text": item.text.strip()}
              for item in segments]
     return {
@@ -116,17 +170,46 @@ def handle(job_path, payload, backend, options):
     wav = session_dir.parent / payload["wav"]
     payload["status"] = "processing"
     payload["started"] = time.time()
+    # retries 只统计真正重发的次数：attempts 之前已记录过失败时，这次才算重试。
+    payload["retries"] = payload.get("retries", 0) + (1 if payload.get("attempts", 0) else 0)
     write_json(job_path, payload)
 
     started = time.time()
+    transcript = session_dir / TRANSCRIPT_NAME
     try:
+        digest = file_sha256(wav)
+        payload["audio_sha256"] = digest
+        existing = None
+        if transcript.exists():
+            try:
+                existing = read_json(transcript)
+            except (OSError, ValueError):
+                existing = None
+        if existing is not None and existing.get("audio_sha256") == digest:
+            payload["status"] = "done"
+            payload["finished"] = time.time()
+            payload["skipped"] = "duplicate_audio"
+            payload.pop("error", None)
+            write_json(job_path, payload)
+            print(f"SKIPPED {transcript} (audio_sha256={digest[:12]})", flush=True)
+            return True
         result = BACKENDS[backend](wav, **options)
+    except ModelLoadError:
+        # 模型问题不是任务失败：把 job 还原成 pending，交给 main 退出重启。
+        payload["status"] = "pending"
+        payload.pop("started", None)
+        payload.pop("error", None)
+        write_json(job_path, payload)
+        raise
     except Exception as error:
         payload["attempts"] = payload.get("attempts", 0) + 1
-        payload["error"] = f"{type(error).__name__}: {error}"
+        message = f"{type(error).__name__}: {error}"
+        payload["error"] = message
+        payload["last_error"] = message
+        payload["last_failed_at"] = time.time()
         payload["status"] = "pending" if payload["attempts"] < MAX_ATTEMPTS else "failed"
         write_json(job_path, payload)
-        print(f"FAILED {job_path} attempts={payload['attempts']} {payload['error']}", flush=True)
+        print(f"FAILED {job_path} attempts={payload['attempts']} {message}", flush=True)
         return False
 
     result.update({
@@ -134,15 +217,17 @@ def handle(job_path, payload, backend, options):
         "session": payload["session"],
         "wav": payload["wav"],
         "seconds": payload.get("seconds"),
+        "audio_sha256": digest,
         "backend": backend,
         "elapsed": round(time.time() - started, 2),
     })
-    write_json(session_dir / TRANSCRIPT_NAME, result)
+    write_json(transcript, result)
     payload["status"] = "done"
     payload["finished"] = time.time()
     payload.pop("error", None)
+    payload.pop("skipped", None)
     write_json(job_path, payload)
-    print(f"TRANSCRIBED {session_dir / TRANSCRIPT_NAME} ({result['elapsed']} s)", flush=True)
+    print(f"TRANSCRIBED {transcript} ({result['elapsed']} s)", flush=True)
     return True
 
 
@@ -174,15 +259,19 @@ def main():
         "compute_type": args.compute_type,
     }
     retried_failed = set()
-    while True:
-        for job_path, payload in find_jobs(args.data, args.stale,
-                                           retry_failed=args.retry_failed,
-                                           retried=retried_failed):
-            handle(job_path, payload, args.backend, options)
-        if args.once:
-            return
-        time.sleep(args.interval)
+    try:
+        while True:
+            for job_path, payload in find_jobs(args.data, args.stale,
+                                               retry_failed=args.retry_failed,
+                                               retried=retried_failed):
+                handle(job_path, payload, args.backend, options)
+            if args.once:
+                return 0
+            time.sleep(args.interval)
+    except ModelLoadError as error:
+        print(f"MODEL_LOAD_FAILED {error}", flush=True)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
