@@ -281,18 +281,117 @@ class LockScopeTest(ReceiverCase):
         self.assertEqual(sorted(result[0] for result in results), [204, 204])
 
 
+class PcmCleanupTest(ReceiverCase):
+    def read_frames(self):
+        with wave.open(str(self.session.with_suffix(".wav")), "rb") as audio:
+            return audio.getnframes() * audio.getnchannels() * audio.getsampwidth() // FRAME_BYTES
+
+    def test_finish_removes_pcm_and_keeps_wav_and_job(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1), 204)
+        self.assertEqual(self.post("finish/2/1000"), (204, b""))
+        self.assertEqual(list(self.session.glob("*.pcm")), [])
+        self.assertTrue(self.session.with_suffix(".wav").exists())
+        self.assertEqual(self.read_frames(), 1000)
+        job = json.loads((self.session / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual(job["status"], "pending")
+
+    def test_pcm_cleanup_happens_after_wav_fsync_before_job(self):
+        self.assertEqual(self.put_slice(0), 204)
+        wav = self.session.with_suffix(".wav")
+        job = self.session / "job.json"
+        events = []
+        original_fsync, original_cleanup, original_publish = (
+            self.server._fsync, self.server._cleanup_pcm, self.server._publish)
+
+        def fsync(path):
+            events.append(("fsync", Path(path)))
+            return original_fsync(path)
+
+        def cleanup(session):
+            events.append(("cleanup", session))
+            return original_cleanup(session)
+
+        def publish(source, target):
+            events.append(("publish", target))
+            return original_publish(source, target)
+
+        with mock.patch.object(self.server, "_fsync", fsync), \
+                mock.patch.object(self.server, "_cleanup_pcm", cleanup), \
+                mock.patch.object(self.server, "_publish", publish):
+            self.assertEqual(self.server.finish(self.session, 1, 500)[0], 204)
+
+        wav_at = events.index(("fsync", wav))
+        cleanup_at = events.index(("cleanup", self.session))
+        job_at = events.index(("publish", job))
+        self.assertLess(wav_at, cleanup_at)
+        self.assertLess(cleanup_at, job_at)
+        self.assertEqual(list(self.session.glob("*.pcm")), [])
+
+    def test_pcm_delete_failure_still_204_and_retry_on_startup(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1), 204)
+        original_unlink = Path.unlink
+
+        def fail_pcm(path, *args, **kwargs):
+            if path.suffix == ".pcm":
+                raise OSError("read-only filesystem")
+            return original_unlink(path, *args, **kwargs)
+
+        buffer = io.StringIO()
+        with mock.patch.object(Path, "unlink", fail_pcm), mock.patch("sys.stdout", buffer):
+            status, body = self.post("finish/2/1000")
+        self.assertEqual((status, body), (204, b""))
+        self.assertTrue(self.session.with_suffix(".wav").exists())
+        self.assertTrue((self.session / "job.json").exists())
+        self.assertEqual(len(list(self.session.glob("*.pcm"))), 2)
+        self.assertIn("PCM_DELETE_FAILED", buffer.getvalue())
+
+        # 模拟下次启动：凭 WAV + job 重试清理，不需要再走一次 finish。
+        self.server.recover_pending()
+        self.assertEqual(list(self.session.glob("*.pcm")), [])
+        self.assertTrue(self.session.with_suffix(".wav").exists())
+
+    def test_repeated_finish_after_pcm_deleted_is_still_204(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.server.finish(self.session, 1, 500)[0], 204)
+        self.assertEqual(list(self.session.glob("*.pcm")), [])
+        self.assertEqual(self.server.finish(self.session, 1, 500)[0], 204)
+        self.assertTrue(self.session.with_suffix(".wav").exists())
+        self.assertTrue((self.session / "job.json").exists())
+
+    def test_wav_only_recovery_is_not_orphan(self):
+        wav = self.session.with_suffix(".wav")
+        self.session.mkdir(parents=True)
+        self.make_wav(wav, 500)
+        self.assertEqual(receiver.find_orphans(Path(self.temp.name)), [])
+        self.server.recover_pending()
+        self.assertTrue((self.session / "job.json").exists())
+        self.assertEqual(receiver.find_orphans(Path(self.temp.name)), [])
+
+    def test_cleanup_only_removes_own_pcm(self):
+        other = Path(self.temp.name) / self.other / "abcdefabcdefabcdefabcdef"
+        other.mkdir(parents=True)
+        (other / "000.pcm").write_bytes(bytes(FRAME_BYTES))
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.server.finish(self.session, 1, 500)[0], 204)
+        self.assertEqual(list(self.session.glob("*.pcm")), [])
+        self.assertTrue((other / "000.pcm").exists())
+
+
 class AtomicPublishTest(ReceiverCase):
-    def test_failed_job_publish_rolls_back_new_wav(self):
+    def test_failed_job_publish_keeps_wav_after_pcm_cleanup(self):
         self.assertEqual(self.put_slice(0), 204)
         wav = self.session.with_suffix(".wav")
         with mock.patch.object(self.server, "_publish", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.server.finish(self.session, 1, 500)
-        self.assertFalse(wav.exists())
+        # PCM 已按顺序删除，此时不能回滚 WAV；保留 WAV 供恢复路径补 job。
+        self.assertTrue(wav.exists())
+        self.assertFalse((self.session / "000.pcm").exists())
         self.assertFalse((self.session / "job.json").exists())
         self.assertFalse((self.session / "job.json.tmp").exists())
         self.assertFalse(wav.with_suffix(".tmp").exists())
-        self.assertTrue((self.session / "000.pcm").exists())
         self.assertEqual(self.server.finish(self.session, 1, 500)[0], 204)
         self.assertTrue(wav.exists())
         self.assertTrue((self.session / "job.json").exists())

@@ -409,26 +409,31 @@ class AudioServer(ThreadingHTTPServer):
             self.recover_session(session, drop_dangling=False)
             wav = session.with_suffix(".wav")
             job = session / JOB_NAME
-            parts, missing, invalid, unexpected = self._inspect(session, count, frames)
-            if missing or invalid or unexpected:
-                return 409, {"error": "finish mismatch", "missing": missing,
-                             "invalid": invalid, "unexpected": unexpected,
-                             "expected": count}
             with self.lock:
                 wav_ready, job_ready = wav.exists(), job.exists()
                 if job_ready and not wav_ready:
                     # 旧状态：job 指向不存在的 WAV，删掉旧 job 并按本次请求重建。
                     job.unlink(missing_ok=True)
                     job_ready = False
-                if not (wav_ready and job_ready):
-                    self.sealing.add(key)
-        if wav_ready and job_ready:
-            return 204, None
+            if wav_ready and job_ready:
+                # 已发布：PCM 可能已被删，重复 finish 必须继续返回 204；
+                # 顺手重试上次失败的 PCM 清理。
+                self._cleanup_pcm(session)
+                return 204, None
+            parts, missing, invalid, unexpected = self._inspect(session, count, frames)
+            if missing or invalid or unexpected:
+                return 409, {"error": "finish mismatch", "missing": missing,
+                             "invalid": invalid, "unexpected": unexpected,
+                             "expected": count}
+            with self.lock:
+                self.sealing.add(key)
 
         job_tmp = wav_tmp = None
         created_wav = False
+        pcm_removed = 0
         try:
-            # 提交顺序：job.json.tmp（意图）→ WAV → job.json。崩在任一步都能被恢复补齐。
+            # 提交顺序：job.json.tmp（意图）→ WAV → fsync → 删 PCM → job.json。
+            # 崩在任一步都能被恢复补齐；删 PCM 失败不阻断 job 发布。
             if not job_ready:
                 job_tmp = self._write_job_intent(session, frames, count)
             if not wav_ready:
@@ -437,6 +442,8 @@ class AudioServer(ThreadingHTTPServer):
                     wav_tmp.replace(wav)
                     wav_tmp = None
                     created_wav = True
+            self._fsync(wav)
+            pcm_removed = self._cleanup_pcm(session)
             if job_tmp is not None:
                 with self.lock:
                     self._publish(job_tmp, job)
@@ -448,20 +455,50 @@ class AudioServer(ThreadingHTTPServer):
                 print(f"QUEUED {redact_device_path(job)}", flush=True)
             return 204, None
         except Exception:
-            self._rollback(wav, job, job_tmp, wav_tmp, created_wav)
+            # PCM 已经删掉一部分时保留 WAV，让恢复路径能补 job，不能把唯一音频回滚掉。
+            self._rollback(wav, job, job_tmp, wav_tmp, created_wav,
+                           keep_wav=pcm_removed > 0)
             raise
         finally:
             with self.lock:
                 self.sealing.discard(self._session_key(session))
 
-    def _rollback(self, wav, job, job_tmp, wav_tmp, created_wav):
+    def _rollback(self, wav, job, job_tmp, wav_tmp, created_wav, keep_wav=False):
         """异常回滚：只删除本次调用新建的文件，不动已有 WAV 与分片。"""
         if job_tmp is not None:
             job_tmp.unlink(missing_ok=True)
         if wav_tmp is not None:
             wav_tmp.unlink(missing_ok=True)
-        if created_wav and wav.exists() and not job.exists():
+        if created_wav and not keep_wav and wav.exists() and not job.exists():
             wav.unlink(missing_ok=True)
+
+    def _cleanup_pcm(self, session):
+        """封口后删除本会话的 .pcm；失败只记日志，保留文件供下次启动重试。"""
+        removed = failed = bytes_removed = 0
+        first_error = None
+        try:
+            parts = sorted(session.glob("*.pcm"))
+        except OSError as error:
+            print(f"PCM_DELETE_FAILED {redact_device_path(session)} files=0 "
+                  f"first_error={type(error).__name__}: {error}", flush=True)
+            return 0
+        for part in parts:
+            try:
+                size = part.stat().st_size
+                part.unlink()
+                removed += 1
+                bytes_removed += size
+            except Exception as error:
+                failed += 1
+                if first_error is None:
+                    first_error = f"{type(error).__name__}: {error}"
+        if removed:
+            print(f"PCM_DELETED {redact_device_path(session)} files={removed} "
+                  f"bytes={bytes_removed}", flush=True)
+        if failed:
+            print(f"PCM_DELETE_FAILED {redact_device_path(session)} files={failed} "
+                  f"first_error={first_error}", flush=True)
+        return removed
 
     @staticmethod
     def _inspect(session, count, frames):
@@ -590,6 +627,7 @@ class AudioServer(ThreadingHTTPServer):
                 else:
                     job_tmp.replace(job)
                     print(f"RECOVERED {redact_device_path(job)}", flush=True)
+                self._cleanup_pcm(session)
                 return
             job_tmp.unlink(missing_ok=True)
             wav_tmp.unlink(missing_ok=True)
@@ -600,6 +638,9 @@ class AudioServer(ThreadingHTTPServer):
         elif job.exists() and not wav.exists() and drop_dangling:
             job.unlink()
             print(f"DROPPED {redact_device_path(job)} (missing wav)", flush=True)
+        if wav.exists() and job.exists():
+            # 上次 finish 在删 PCM 或写 job 之间崩溃/失败：补 job 后清掉残留分片。
+            self._cleanup_pcm(session)
 
     def _adopt_wav(self, session, wav):
         """给旧写入顺序遗留的无 job WAV 补一条 job，避免孤儿音频。"""

@@ -1,9 +1,9 @@
 {
   "scenario": "concurrent",
-  "ok": true,
+  "ok": false,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent",
-  "started": "2026-12-16T23:59:56",
-  "elapsed_s": 1.49,
+  "started": "2026-12-17T00:37:10",
+  "elapsed_s": 1.382,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -13,65 +13,65 @@
       "name": "concurrent.uploads_ok",
       "ok": true,
       "detail": {
-        "6d7589": 0,
-        "0e3f3b": 0
+        "c2480b": 0,
+        "c5a501": 0
       }
     },
     {
       "name": "concurrent.finish_all_204",
       "ok": true,
       "detail": {
-        "34f6c9/6d7589": 204,
-        "fb3d4f/0e3f3b": 204
+        "bc2703/c2480b": 204,
+        "b463f2/c5a501": 204
       }
     },
     {
       "name": "concurrent.asr_exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/34f6c9100dc9/6d75898e513ec2dd295ffad8/transcript.json (0.03 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/fb3d4f95f07e/0e3f3b06664a2a6c2d455b0f/transcript.json (0.03 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/b463f247bdd5/c5a501155d4ef42dcc3743d1/transcript.json (0.02 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/bc2703160924/c2480bd761e241ca7919c50a/transcript.json (0.02 s)"
     },
     {
-      "name": "unit_34f6c9/6d7589.wav_exists",
+      "name": "unit_bc2703/c2480b.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/34f6c9100dc9/6d75898e513ec2dd295ffad8.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/bc2703160924/c2480bd761e241ca7919c50a.wav"
     },
     {
-      "name": "unit_34f6c9/6d7589.wav_params",
+      "name": "unit_bc2703/c2480b.wav_params",
       "ok": true,
       "detail": "channels=1 sample_bytes=2 rate=16000"
     },
     {
-      "name": "unit_34f6c9/6d7589.wav_frames",
+      "name": "unit_bc2703/c2480b.wav_frames",
       "ok": true,
       "detail": "落盘 9600000 采样帧，期望 9600000（30000 协议帧 × 320）"
     },
     {
-      "name": "unit_34f6c9/6d7589.wav_duration",
+      "name": "unit_bc2703/c2480b.wav_duration",
       "ok": true,
       "detail": "600.0 s vs 600.0 s"
     },
     {
-      "name": "unit_34f6c9/6d7589.wav_digest",
+      "name": "unit_bc2703/c2480b.wav_digest",
       "ok": true,
-      "detail": "内容哈希 5d36174b5869159d 与上传字节不符"
+      "detail": "内容哈希 3fe8039c641acb4c 与上传字节不符"
     },
     {
-      "name": "unit_34f6c9/6d7589.pcm_parts",
-      "ok": true,
-      "detail": "分片文件 60 个，期望 60 个"
+      "name": "unit_bc2703/c2480b.pcm_parts",
+      "ok": false,
+      "detail": "分片文件 0 个，期望 60 个"
     },
     {
-      "name": "unit_34f6c9/6d7589.no_temp_files",
+      "name": "unit_bc2703/c2480b.no_temp_files",
       "ok": true,
       "detail": []
     },
     {
-      "name": "unit_34f6c9/6d7589.job_exists",
+      "name": "unit_bc2703/c2480b.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/34f6c9100dc9/6d75898e513ec2dd295ffad8"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/bc2703160924/c2480bd761e241ca7919c50a"
     },
     {
-      "name": "unit_34f6c9/6d7589.job_fields",
+      "name": "unit_bc2703/c2480b.job_fields",
       "ok": true,
       "detail": {
         "frames": 30000,
@@ -80,52 +80,52 @@
       }
     },
     {
-      "name": "unit_34f6c9/6d7589.job_status",
+      "name": "unit_bc2703/c2480b.job_status",
       "ok": true,
       "detail": "status=done，期望 done"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.wav_exists",
+      "name": "unit_b463f2/c5a501.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/fb3d4f95f07e/0e3f3b06664a2a6c2d455b0f.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/b463f247bdd5/c5a501155d4ef42dcc3743d1.wav"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.wav_params",
+      "name": "unit_b463f2/c5a501.wav_params",
       "ok": true,
       "detail": "channels=1 sample_bytes=2 rate=16000"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.wav_frames",
+      "name": "unit_b463f2/c5a501.wav_frames",
       "ok": true,
       "detail": "落盘 9600000 采样帧，期望 9600000（30000 协议帧 × 320）"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.wav_duration",
+      "name": "unit_b463f2/c5a501.wav_duration",
       "ok": true,
       "detail": "600.0 s vs 600.0 s"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.wav_digest",
+      "name": "unit_b463f2/c5a501.wav_digest",
       "ok": true,
-      "detail": "内容哈希 37fff95924aea0de 与上传字节不符"
+      "detail": "内容哈希 b60edf9578781712 与上传字节不符"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.pcm_parts",
-      "ok": true,
-      "detail": "分片文件 60 个，期望 60 个"
+      "name": "unit_b463f2/c5a501.pcm_parts",
+      "ok": false,
+      "detail": "分片文件 0 个，期望 60 个"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.no_temp_files",
+      "name": "unit_b463f2/c5a501.no_temp_files",
       "ok": true,
       "detail": []
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.job_exists",
+      "name": "unit_b463f2/c5a501.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/fb3d4f95f07e/0e3f3b06664a2a6c2d455b0f"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent/b463f247bdd5/c5a501155d4ef42dcc3743d1"
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.job_fields",
+      "name": "unit_b463f2/c5a501.job_fields",
       "ok": true,
       "detail": {
         "frames": 30000,
@@ -134,31 +134,31 @@
       }
     },
     {
-      "name": "unit_fb3d4f/0e3f3b.job_status",
+      "name": "unit_b463f2/c5a501.job_status",
       "ok": true,
       "detail": "status=done，期望 done"
     },
     {
-      "name": "device_34f6c9.sessions_isolated",
+      "name": "device_bc2703.sessions_isolated",
       "ok": true,
       "detail": {
         "expected": [
-          "6d75898e513ec2dd295ffad8.wav"
+          "c2480bd761e241ca7919c50a.wav"
         ],
         "actual": [
-          "6d75898e513ec2dd295ffad8.wav"
+          "c2480bd761e241ca7919c50a.wav"
         ]
       }
     },
     {
-      "name": "device_fb3d4f.sessions_isolated",
+      "name": "device_b463f2.sessions_isolated",
       "ok": true,
       "detail": {
         "expected": [
-          "0e3f3b06664a2a6c2d455b0f.wav"
+          "c5a501155d4ef42dcc3743d1.wav"
         ],
         "actual": [
-          "0e3f3b06664a2a6c2d455b0f.wav"
+          "c5a501155d4ef42dcc3743d1.wav"
         ]
       }
     },
@@ -170,50 +170,50 @@
     {
       "name": "concurrent.poll_latency_under_budget",
       "ok": true,
-      "detail": "finish 期间 poll 最大 3.1 ms，阈值 5.0 ms"
+      "detail": "finish 期间 poll 最大 2.6 ms，阈值 5.0 ms"
     }
   ],
   "observations": [
     {
       "name": "concurrent.finish_seconds",
       "detail": {
-        "34f6c9/6d7589": 0.118,
-        "fb3d4f/0e3f3b": 0.117
+        "bc2703/c2480b": 0.112,
+        "b463f2/c5a501": 0.112
       }
     }
   ],
   "metrics": {
-    "poll_baseline_s": 0.0009,
+    "poll_baseline_s": 0.0006,
     "upload": {
-      "34f6c9/6d7589": {
+      "bc2703/c2480b": {
         "slices": 60,
         "bytes": 19200000,
-        "elapsed": 0.844,
+        "elapsed": 0.884,
         "retry_count": 0
       },
-      "fb3d4f/0e3f3b": {
+      "b463f2/c5a501": {
         "slices": 60,
         "bytes": 19200000,
-        "elapsed": 0.971,
+        "elapsed": 0.909,
         "retry_count": 0
       }
     },
     "finish": {
-      "34f6c9/6d7589": {
+      "bc2703/c2480b": {
         "status": 204,
-        "seconds": 0.118
+        "seconds": 0.112
       },
-      "fb3d4f/0e3f3b": {
+      "b463f2/c5a501": {
         "status": 204,
-        "seconds": 0.117
+        "seconds": 0.112
       }
     },
     "poll_during_finish": {
-      "samples": 19,
+      "samples": 20,
       "failures": 0,
-      "max_s": 0.0031,
-      "p95_s": 0.0025,
-      "median_s": 0.0011
+      "max_s": 0.0026,
+      "p95_s": 0.0008,
+      "median_s": 0.0007
     },
     "asr": {
       "command": [
@@ -226,18 +226,18 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/34f6c9100dc9/6d75898e513ec2dd295ffad8/transcript.json (0.03 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/fb3d4f95f07e/0e3f3b06664a2a6c2d455b0f/transcript.json (0.03 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/b463f247bdd5/c5a501155d4ef42dcc3743d1/transcript.json (0.02 s)\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/concurrent/bc2703160924/c2480bd761e241ca7919c50a/transcript.json (0.02 s)",
       "stderr": ""
     },
     "finish_times": {
-      "34f6c9/6d7589": 0.118,
-      "fb3d4f/0e3f3b": 0.117
+      "bc2703/c2480b": 0.112,
+      "b463f2/c5a501": 0.112
     },
     "poll_latency": {
       "budget_ms": 5.0,
-      "max_ms": 3.1,
-      "kinds": 19,
-      "baseline_ms": 0.9
+      "max_ms": 2.6,
+      "kinds": 20,
+      "baseline_ms": 0.6
     }
   },
   "findings": [],

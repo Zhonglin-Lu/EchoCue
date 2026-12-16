@@ -2,8 +2,8 @@
   "scenario": "throttle",
   "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle",
-  "started": "2026-12-16T23:57:11",
-  "elapsed_s": 102.889,
+  "started": "2026-12-17T00:34:25",
+  "elapsed_s": 102.839,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -27,12 +27,12 @@
     {
       "name": "throttle.over_budget_still_fails",
       "ok": true,
-      "detail": "46.721s 后仍成功，超时保护失效"
+      "detail": "46.722s 后仍成功，超时保护失效"
     },
     {
       "name": "throttle.over_budget_cut_before_cap",
       "ok": true,
-      "detail": "实测 46.721s，上限 150.0s"
+      "detail": "实测 46.722s，上限 150.0s"
     },
     {
       "name": "throttle.no_partial_slice_file",
@@ -43,7 +43,7 @@
   "observations": [
     {
       "name": "throttle.budget",
-      "detail": "20000 B/s → 16.004s；8000 B/s → 40.003s；1000 B/s → 46.721s 后失败"
+      "detail": "20000 B/s → 16.004s；8000 B/s → 40.003s；1000 B/s → 46.722s 后失败"
     }
   ],
   "metrics": {
@@ -60,7 +60,7 @@
     },
     "over_budget_slice": {
       "bps": 1000,
-      "seconds": 46.721,
+      "seconds": 46.722,
       "error": "slice 2: HTTP 400 after 1 attempts (BrokenPipeError: [Errno 32] Broken pipe)"
     }
   },
