@@ -1,0 +1,146 @@
+{
+  "scenario": "long-session",
+  "ok": true,
+  "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/long-session",
+  "started": "2026-12-16T23:24:36",
+  "elapsed_s": 3.05,
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
+  },
+  "checks": [
+    {
+      "name": "upload.all_slices_204",
+      "ok": true,
+      "detail": "180 片，重传 0 次"
+    },
+    {
+      "name": "finish.204",
+      "ok": true,
+      "detail": "HTTP 204"
+    },
+    {
+      "name": "asr.exit_0",
+      "ok": true,
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/807f2575fae2/98ab0d8f4524e48bfe7e344c/transcript.json (0.06 s)"
+    },
+    {
+      "name": "audio.wav_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/807f2575fae2/98ab0d8f4524e48bfe7e344c.wav"
+    },
+    {
+      "name": "audio.wav_params",
+      "ok": true,
+      "detail": "channels=1 sample_bytes=2 rate=16000"
+    },
+    {
+      "name": "audio.wav_frames",
+      "ok": true,
+      "detail": "落盘 28800000 采样帧，期望 28800000（90000 协议帧 × 320）"
+    },
+    {
+      "name": "audio.wav_duration",
+      "ok": true,
+      "detail": "1800.0 s vs 1800.0 s"
+    },
+    {
+      "name": "audio.wav_digest",
+      "ok": true,
+      "detail": "内容哈希 24112f5690141b96 与上传字节不符"
+    },
+    {
+      "name": "audio.pcm_parts",
+      "ok": true,
+      "detail": "分片文件 180 个，期望 180 个"
+    },
+    {
+      "name": "audio.no_temp_files",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "asr.job_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/807f2575fae2/98ab0d8f4524e48bfe7e344c"
+    },
+    {
+      "name": "asr.job_fields",
+      "ok": true,
+      "detail": {
+        "frames": 90000,
+        "slices": 180,
+        "seconds": 1800.0
+      }
+    },
+    {
+      "name": "asr.job_status",
+      "ok": true,
+      "detail": "status=done，期望 done"
+    },
+    {
+      "name": "asr.transcript_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/long-session/807f2575fae2/98ab0d8f4524e48bfe7e344c"
+    },
+    {
+      "name": "asr.transcript_stub",
+      "ok": true,
+      "detail": "backend=stub text=''"
+    },
+    {
+      "name": "receiver.log_saved_line",
+      "ok": true,
+      "detail": "SAVED /workspace/EchoCue-sts6z8e2/data/sim/long-session/807f25******/98ab0d8f4524e48bfe7e344c.wav (1800.00 s, 180 slices)"
+    }
+  ],
+  "observations": [],
+  "metrics": {
+    "upload": {
+      "frames": 90000,
+      "slices": 180,
+      "bytes": 57600000,
+      "audio_seconds": 1800.0,
+      "elapsed": 2.133,
+      "throughput_bytes_per_s": 27003891.7,
+      "realtime_factor": 0.0012,
+      "retry_count": 0
+    },
+    "finish": {
+      "http": 204,
+      "seconds": 0.244,
+      "bytes_assembled": 57600044
+    },
+    "poll_during_finish": {
+      "samples": 9,
+      "failures": 0,
+      "max_s": 0.004,
+      "p95_s": 0.004,
+      "median_s": 0.0009
+    },
+    "asr": {
+      "command": [
+        "/usr/bin/python3",
+        "/workspace/EchoCue-sts6z8e2/cloud/asr_worker.py",
+        "--data",
+        "/workspace/EchoCue-sts6z8e2/data/sim/long-session",
+        "--backend",
+        "stub",
+        "--once"
+      ],
+      "returncode": 0,
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/long-session/807f2575fae2/98ab0d8f4524e48bfe7e344c/transcript.json (0.06 s)",
+      "stderr": ""
+    },
+    "wav_bytes": 57600044,
+    "pcm_bytes": 57600000,
+    "pruned_pcm": 180
+  },
+  "findings": [
+    "receiver 在 finish 里持有全局锁做整段 WAV 拼装：1800 秒会话（57600044 字节）拼接耗时 0.244s，期间其它设备的 poll 被串行阻塞（见 poll_during_finish）。",
+    "单会话硬上限 180 片 = 30 分钟；第 181 片直接 400，没有「会话已满」的显式错误，finish 也无法补传。"
+  ],
+  "commands": [
+    "python3 -m tools.badge_sim.cli long-session"
+  ]
+}

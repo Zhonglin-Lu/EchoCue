@@ -1,0 +1,192 @@
+{
+  "scenario": "disconnect",
+  "ok": true,
+  "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect",
+  "started": "2026-12-16T23:23:33",
+  "elapsed_s": 62.305,
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
+  },
+  "checks": [
+    {
+      "name": "disconnect.retry_happened",
+      "ok": true,
+      "detail": "重传 32 次"
+    },
+    {
+      "name": "disconnect.outage_about_60s",
+      "ok": true,
+      "detail": "实测断网 61.5s，设定 60.0s"
+    },
+    {
+      "name": "disconnect.poll_failed_during_outage",
+      "ok": true,
+      "detail": "60/62 次 poll 失败"
+    },
+    {
+      "name": "disconnect.finish_204_after_resume",
+      "ok": true,
+      "detail": "HTTP 204"
+    },
+    {
+      "name": "disconnect.asr_exit_0",
+      "ok": true,
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/f239b56a7cf5/000734f8fff6424427882fe2/transcript.json (0.01 s)"
+    },
+    {
+      "name": "disconnect.wav_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/f239b56a7cf5/000734f8fff6424427882fe2.wav"
+    },
+    {
+      "name": "disconnect.wav_params",
+      "ok": true,
+      "detail": "channels=1 sample_bytes=2 rate=16000"
+    },
+    {
+      "name": "disconnect.wav_frames",
+      "ok": true,
+      "detail": "落盘 1920000 采样帧，期望 1920000（6000 协议帧 × 320）"
+    },
+    {
+      "name": "disconnect.wav_duration",
+      "ok": true,
+      "detail": "120.0 s vs 120.0 s"
+    },
+    {
+      "name": "disconnect.wav_digest",
+      "ok": true,
+      "detail": "内容哈希 09f69675056e1143 与上传字节不符"
+    },
+    {
+      "name": "disconnect.pcm_parts",
+      "ok": true,
+      "detail": "分片文件 12 个，期望 12 个"
+    },
+    {
+      "name": "disconnect.no_temp_files",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "disconnect.job_exists",
+      "ok": true,
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/f239b56a7cf5/000734f8fff6424427882fe2"
+    },
+    {
+      "name": "disconnect.job_fields",
+      "ok": true,
+      "detail": {
+        "frames": 6000,
+        "slices": 12,
+        "seconds": 120.0
+      }
+    },
+    {
+      "name": "disconnect.job_status",
+      "ok": true,
+      "detail": "status=done，期望 done"
+    },
+    {
+      "name": "disconnect.earlier_slices_not_resent",
+      "ok": true,
+      "detail": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          3,
+          1
+        ],
+        [
+          4,
+          1
+        ]
+      ]
+    }
+  ],
+  "observations": [],
+  "metrics": {
+    "upload": {
+      "frames": 6000,
+      "slices": 12,
+      "bytes": 3840000,
+      "elapsed": 61.673,
+      "retry_count": 32
+    },
+    "outage": {
+      "configured_s": 60.0,
+      "attempts_failed": 32,
+      "failed_slice": 5,
+      "first_failure": 1797434613.851,
+      "slice_recovered": 1797434675.362,
+      "observed_outage_s": 61.511,
+      "wall_seconds": 61.673
+    },
+    "poll_timeline": {
+      "samples": 62,
+      "failures": 60
+    },
+    "asr": {
+      "command": [
+        "/usr/bin/python3",
+        "/workspace/EchoCue-sts6z8e2/cloud/asr_worker.py",
+        "--data",
+        "/workspace/EchoCue-sts6z8e2/data/sim/disconnect",
+        "--backend",
+        "stub",
+        "--once"
+      ],
+      "returncode": 0,
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/f239b56a7cf5/000734f8fff6424427882fe2/transcript.json (0.01 s)",
+      "stderr": ""
+    },
+    "retry_events": [
+      {
+        "kind": "upload_error",
+        "seq": 5,
+        "attempt": 1,
+        "at": 1797434613.851,
+        "error": "UploadDropped: link dropped after 1664000 bytes (slice-in-flight had sent 64000 bytes)"
+      },
+      {
+        "kind": "upload_error",
+        "seq": 5,
+        "attempt": 2,
+        "at": 1797434614.352,
+        "error": "NetworkDown: simulated blackout: no route"
+      },
+      {
+        "kind": "upload_error",
+        "seq": 5,
+        "attempt": 3,
+        "at": 1797434615.352,
+        "error": "NetworkDown: simulated blackout: no route"
+      },
+      {
+        "kind": "upload_error",
+        "seq": 5,
+        "attempt": 4,
+        "at": 1797434617.352,
+        "error": "NetworkDown: simulated blackout: no route"
+      }
+    ]
+  },
+  "findings": [
+    "接收端对中断的分片没有留下任何半成品（.pcm 只在对端完整发送后原子落盘），所以恢复后重传同序号即可续传，数据不丢。",
+    "断网期间设备侧的重传完全是模拟器行为：当前固件 upload.c 没有任何重传/退避代码，真机遇到同样 60 秒断网会直接 probe_fail(PROBE_HTTP)。"
+  ],
+  "commands": [
+    "python3 -m tools.badge_sim.cli disconnect"
+  ]
+}

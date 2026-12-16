@@ -1,0 +1,55 @@
+{
+  "scenario": "throttle",
+  "ok": false,
+  "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle",
+  "started": "2026-12-16T23:22:37",
+  "elapsed_s": 56.17,
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
+  },
+  "checks": [
+    {
+      "name": "throttle.under_deadline_204",
+      "ok": true,
+      "detail": "16.004s / HTTP 204"
+    },
+    {
+      "name": "throttle.too_slow_fails",
+      "ok": false,
+      "detail": "慢到超过 20 秒却成功了"
+    },
+    {
+      "name": "throttle.no_partial_slice_file",
+      "ok": false,
+      "detail": [
+        320000,
+        320000
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "name": "throttle.cut_off",
+      "detail": "限速 8000 B/s 上传 320000 字节（理论 40.0s）时，服务端在约 40.004s 处断开，客户端得到 None"
+    }
+  ],
+  "metrics": {
+    "fast_slice": {
+      "bps": 20000,
+      "seconds": 16.004,
+      "status": 204
+    },
+    "slow_slice": {
+      "bps": 8000,
+      "seconds": 40.004,
+      "error": null
+    }
+  },
+  "findings": [
+    "read_slice 的 20 秒硬超时与分片大小无关：一片 320KB 需要持续 >16KB/s 才来得及，慢网下服务端回 400 并关连接（客户端只能看到断链），整片作废且没有 408/重试提示。S4 把分片降到 1 秒后该问题才会缓解。"
+  ],
+  "commands": [
+    "python3 -m tools.badge_sim.cli throttle"
+  ]
+}
