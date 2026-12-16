@@ -1,0 +1,15 @@
+# EchoCue 云端的第三方依赖。
+# 只有 asr_worker.py 的 whisper 后端会用到这些包（在 transcribe_whisper 内延迟 import）：
+#   asr_worker.py: import numpy as np
+#   asr_worker.py: from faster_whisper import WhisperModel
+# 其余模块（receiver / extract / store / tasks / timeparse）与全部单测只依赖 Python 标准库；
+# 用 --backend stub 跑管线或只跑 cloud 单测时无需安装本文件。
+#
+# 版本下限依据：
+# - faster-whisper 1.2.1：docs/开发日志.md「环境事实」记录的实际验证版本
+#   （Python 3.12.3）。ctranslate2 4.9.1 由 faster-whisper 作为传递依赖带入，
+#   代码没有直接 import，故不单列。
+# - numpy 1.26：验证环境为 Python 3.12.3，NumPy 1.26 起提供 CPython 3.12 的官方
+#   wheel；代码只用到 frombuffer / astype / float32，没有更高版本才有的 API 依赖。
+faster-whisper>=1.2.1
+numpy>=1.26

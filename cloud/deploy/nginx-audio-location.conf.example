@@ -9,3 +9,20 @@ location ^~ /v1/audio/ {
     proxy_send_timeout 35s;
     proxy_pass http://127.0.0.1:18766;
 }
+
+# 设备轮询与动作：GET /v1/device/<device>/poll、POST /v1/device/<device>/action。
+# 对齐 receiver.py 的现有超时与上限：socket 超时 3 s（AudioHandler.setup）、
+# 分片读取 deadline 20 s、动作体上限 4096 字节（MAX_ACTION_BYTES）。
+# proxy_read_timeout 沿用与 /v1/audio/ 相同的 35 s，不小于 receiver 的 20 s 分片
+# deadline 与 3 s socket 超时；不要缩到 3 s，poll 可能等锁。请求体上限给 8k，
+# 留出 4096 字节动作体与请求头的余量。
+location ^~ /v1/device/ {
+    client_max_body_size 8k;
+    client_body_timeout 5s;
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 35s;
+    proxy_send_timeout 35s;
+    proxy_pass http://127.0.0.1:18766;
+}
