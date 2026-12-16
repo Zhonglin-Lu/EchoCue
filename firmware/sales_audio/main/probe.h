@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "frame_assembler.h"
 #include "ring_buffer.h"
 
 enum {
@@ -75,11 +76,19 @@ void probe_fail(probe_error_t error);
 void probe_upload_task(void *arg);
 
 // 环形缓冲的临界区封装：生产者是采集任务，消费者是上传任务。
-bool probe_ring_push(const audio_frame_t *frame);
-bool probe_ring_pop(audio_frame_t *frame);
+bool probe_ring_push(uint32_t seq, const audio_frame_t *frame);
+// 取下一帧：真实帧返回 FA_REAL，缺口返回 FA_SILENCE（调用方填零）。
+// 决策与出队在同一个临界区里完成，避免“读头/出队”之间被覆盖。
+fa_result_t probe_ring_take(frame_assembler_t *assembler, audio_frame_t *frame);
 size_t probe_ring_count(void);
+uint32_t probe_ring_produced(void);
 uint32_t probe_ring_overwrites(void);
 void probe_ring_reset(void);
+
+// 缺口统计：跨整个采集会话累加；每片另有 SLICE_DONE gap_frames。
+uint32_t probe_gap_frames(void);
+uint32_t probe_gap_events(void);
+void probe_gap_reset(void);
 
 // 当前上传会话 id 与轮转。轮转只在上传任务里调用。
 void probe_session_id(char *out, size_t capacity);

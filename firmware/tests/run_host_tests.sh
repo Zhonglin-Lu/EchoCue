@@ -12,10 +12,13 @@ CFLAGS="-std=c11 -Wall -Wextra -Werror -O2 -UNDEBUG -I../sales_audio/main"
 mkdir -p build
 
 $CC $CFLAGS test_ring_buffer.c ../sales_audio/main/ring_buffer.c -o build/test_ring_buffer
+$CC $CFLAGS test_frame_assembler.c ../sales_audio/main/frame_assembler.c \
+    ../sales_audio/main/ring_buffer.c -o build/test_frame_assembler
 $CC $CFLAGS test_session_rotation.c ../sales_audio/main/session_rotation.c -o build/test_session_rotation
 $CC $CFLAGS sim_ring_drops.c ../sales_audio/main/ring_buffer.c -o build/sim_ring_drops
 
 ./build/test_ring_buffer
+./build/test_frame_assembler
 ./build/test_session_rotation
 ./build/sim_ring_drops
 echo "host tests: all passed"

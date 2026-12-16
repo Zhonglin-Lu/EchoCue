@@ -55,9 +55,11 @@ static TaskHandle_t capture_task_handle;
 static TaskHandle_t upload_task_handle;
 static QueueHandle_t buttons;
 
-// 连续收音：环形缓冲存储与临界区。64 帧 × 640 B = 40 KB 静态 BSS。
+// 连续收音：环形缓冲存储与临界区。64 帧 × 640 B = 40 KB 静态 BSS，
+// 另加 64 × 4 B 帧序号，供消费者发现缺口并补静音。
 // 上传任务只在这块缓冲上消费，满了由采集侧覆盖最旧帧，不再让会话失败。
 static audio_frame_t s_ring_slots[RING_FRAMES];
+static uint32_t s_ring_seqs[RING_FRAMES];
 static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_id_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool continuous_mode;   // 串口 cont 1 打开，默认关闭
@@ -111,18 +113,23 @@ bool probe_recording(void) { return active; }
 // ESP32-C3 是单核，但采集与上传两个任务会互相抢占；640 B 的 memcpy 必须
 // 在临界区里完成，否则消费者可能读到写了一半的槽位。
 
-bool probe_ring_push(const audio_frame_t *frame) {
+bool probe_ring_push(uint32_t seq, const audio_frame_t *frame) {
     portENTER_CRITICAL(&s_ring_lock);
-    bool fresh = ring_buffer_push(&probe_session.frames, frame);
+    bool fresh = ring_buffer_push(&probe_session.frames, seq, frame);
     portEXIT_CRITICAL(&s_ring_lock);
     return fresh;
 }
 
-bool probe_ring_pop(audio_frame_t *frame) {
+fa_result_t probe_ring_take(frame_assembler_t *assembler, audio_frame_t *frame) {
     portENTER_CRITICAL(&s_ring_lock);
-    bool got = ring_buffer_pop(&probe_session.frames, frame);
+    ring_buffer_t *rb = &probe_session.frames;
+    bool has = rb->count > 0;
+    uint32_t head = 0;
+    if (has) ring_buffer_peek_seq(rb, &head);
+    fa_result_t result = frame_assembler_next(assembler, has, head, rb->produced);
+    if (result == FA_REAL) ring_buffer_pop(rb, frame);
     portEXIT_CRITICAL(&s_ring_lock);
-    return got;
+    return result;
 }
 
 size_t probe_ring_count(void) {
@@ -130,6 +137,13 @@ size_t probe_ring_count(void) {
     size_t count = ring_buffer_count(&probe_session.frames);
     portEXIT_CRITICAL(&s_ring_lock);
     return count;
+}
+
+uint32_t probe_ring_produced(void) {
+    portENTER_CRITICAL(&s_ring_lock);
+    uint32_t produced = ring_buffer_produced(&probe_session.frames);
+    portEXIT_CRITICAL(&s_ring_lock);
+    return produced;
 }
 
 uint32_t probe_ring_overwrites(void) {
@@ -258,7 +272,7 @@ static void capture_session(void) {
             power += (uint32_t)(sample * sample);
         }
         // 缓冲满只丢最旧帧，绝不终止采集；计数用于判断链路是否长期跟不上。
-        if (!probe_ring_push(&frame)) {
+        if (!probe_ring_push(i, &frame)) {
             uint32_t dropped = probe_ring_overwrites();
             atomic_store(&probe_session.ring_overwrites, dropped);
             if (dropped >= next_overwrite_log) {
@@ -375,14 +389,15 @@ static void serial_status(const char *kind) {
     probe_session_id(id, sizeof(id));
     ESP_LOGI(TAG, "%s id=%s wifi=%u pga=%u alc=%u frames=%u slices=%u peak=%u rms_1s=%u "
              "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u ring_overwrites=%u "
-             "ring_high=%u rotations=%u session_aborts=%u "
+             "gap_frames=%u gap_events=%u ring_high=%u rotations=%u session_aborts=%u "
              "heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
              kind, id, atomic_load(&wifi_ready), gain_db, alc_enabled,
              atomic_load(&probe_session.captured), atomic_load(&probe_session.uploaded),
              atomic_load(&probe_session.peak), atomic_load(&probe_session.rms),
              atomic_load(&probe_session.clipped), atomic_load(&probe_session.full_scale),
              atomic_load(&probe_session.overruns), atomic_load(&probe_session.read_errors),
-             atomic_load(&probe_session.ring_overwrites), queue_high,
+             atomic_load(&probe_session.ring_overwrites),
+             probe_gap_frames(), probe_gap_events(), queue_high,
              atomic_load(&probe_session.session_rotations),
              atomic_load(&probe_session.session_aborts),
              heap, min_free, largest, min_largest,
@@ -408,6 +423,7 @@ static void begin_session(unsigned seconds, bool continuous) {
     probe_session.alc = alc_enabled;
     probe_session.continuous = continuous;
     probe_ring_reset();
+    probe_gap_reset();
     atomic_store(&probe_session.stop, false);
     atomic_store(&probe_session.capture_done, false);
     atomic_store(&probe_session.upload_done, false);
@@ -1043,7 +1059,8 @@ void app_main(void) {
 
     audio_mutex = xSemaphoreCreateMutex();
     buttons = xQueueCreate(8, sizeof(button_event_t));
-    ring_buffer_init(&probe_session.frames, s_ring_slots, RING_FRAMES, sizeof(audio_frame_t));
+    ring_buffer_init(&probe_session.frames, s_ring_slots, s_ring_seqs,
+                     RING_FRAMES, sizeof(audio_frame_t));
     if (!audio_mutex || !buttons ||
         xTaskCreate(capture_task, "audio_capture", 4608, NULL, 8, &capture_task_handle) != pdPASS ||
         xTaskCreate(probe_upload_task, "audio_upload", 6144, NULL, 6, &upload_task_handle) != pdPASS ||

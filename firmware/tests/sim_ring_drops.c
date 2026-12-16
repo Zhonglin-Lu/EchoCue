@@ -50,11 +50,12 @@ static sim_result_t simulate(const sim_cfg_t *cfg) {
     sim_result_t out = {0};
     ring_buffer_t rb;
     sim_frame_t *slots = calloc(cfg->capacity, sizeof(sim_frame_t));
-    if (!slots) {
+    uint32_t *seqs = calloc(cfg->capacity, sizeof(uint32_t));
+    if (!slots || !seqs) {
         fprintf(stderr, "calloc failed\n");
         exit(1);
     }
-    ring_buffer_init(&rb, slots, cfg->capacity, sizeof(sim_frame_t));
+    ring_buffer_init(&rb, slots, seqs, cfg->capacity, sizeof(sim_frame_t));
 
     const uint32_t block_start = BLOCK_START_MS;
     const uint32_t block_end = block_start + cfg->block_ms;
@@ -71,7 +72,7 @@ static sim_result_t simulate(const sim_cfg_t *cfg) {
     for (uint32_t t = 0; t < total_ms; t += TICK_MS) {
         sim_frame_t frame;
         memset(&frame, (int)(t / TICK_MS), sizeof(frame));
-        ring_buffer_push(&rb, &frame);
+        ring_buffer_push(&rb, t / TICK_MS, &frame);
 
         const bool blocked = cfg->block_ms && t >= block_start && t < block_end;
         if (!blocked) {
@@ -109,6 +110,7 @@ static sim_result_t simulate(const sim_cfg_t *cfg) {
     out.overwrites = ring_buffer_overwrites(&rb);
     out.lost_frames = out.overwrites;
     free(slots);
+    free(seqs);
     return out;
 }
 

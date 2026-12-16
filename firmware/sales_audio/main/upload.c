@@ -17,6 +17,11 @@ static const unsigned RETRY_BACKOFF_MS[UPLOAD_RETRY_ATTEMPTS] = {200, 500, 1000}
 
 static session_turn_t turn;   // 当前上传会话的帧计数与 5 分钟边界
 static unsigned sequence;     // 当前会话内的分片序号
+static frame_assembler_t assembler;  // 缺口补静音状态；跨会话轮转保持序号连续
+
+uint32_t probe_gap_frames(void) { return assembler.gap_frames; }
+uint32_t probe_gap_events(void) { return assembler.gap_events; }
+void probe_gap_reset(void) { frame_assembler_init(&assembler, 0); }
 
 static bool send_bytes(esp_http_client_handle_t client, const char *data, int length) {
     return esp_http_client_write(client, data, length) == length;
@@ -149,7 +154,10 @@ static void upload_session(void) {
         if (atomic_load(&probe_session.error) != PROBE_OK) break;
 
         size_t pending = probe_ring_count();
-        if (pending == 0 && atomic_load(&probe_session.capture_done)) break;
+        uint32_t produced = probe_ring_produced();
+        // 环空且采集已停、也没有待补的缺口，才真正结束。
+        if (pending == 0 && atomic_load(&probe_session.capture_done) &&
+            !frame_assembler_pending(&assembler, produced)) break;
 
         // 5 分钟边界：先把当前会话 finish 掉，再换新 id；线上协议不变。
         if (session_turn_must_rotate(&turn, FRAMES_PER_SLICE)) {
@@ -162,7 +170,8 @@ static void upload_session(void) {
             continue;
         }
 
-        if (pending == 0) {
+        // 环里暂时没帧、但还有缺口要补时，仍要开片把静音发出去。
+        if (pending == 0 && !frame_assembler_pending(&assembler, produced)) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -212,12 +221,19 @@ static void upload_session(void) {
         }
 
         unsigned in_slice = 0;
+        unsigned slice_gap = 0;
         bool write_ok = true;
         while (in_slice < FRAMES_PER_SLICE) {
-            if (!probe_ring_pop(&frame)) {
+            fa_result_t take = probe_ring_take(&assembler, &frame);
+            if (take == FA_NONE) {
                 if (atomic_load(&probe_session.capture_done)) break;
                 vTaskDelay(pdMS_TO_TICKS(10));
                 continue;
+            }
+            if (take == FA_SILENCE) {
+                // 该序号已被覆盖：在它原来的位置补一帧静音，片长与时间轴不变。
+                memset(&frame, 0, sizeof(frame));
+                ++slice_gap;
             }
             if (!send_frame(client, &frame)) {
                 write_ok = false;
@@ -257,8 +273,8 @@ static void upload_session(void) {
             continue;
         }
 
-        ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u ms=%u", sequence, in_slice,
-                 (unsigned)((esp_timer_get_time() - slice_started_us) / 1000));
+        ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u gap_frames=%u ms=%u", sequence, in_slice,
+                 slice_gap, (unsigned)((esp_timer_get_time() - slice_started_us) / 1000));
 
         if (!session_turn_commit(&turn, in_slice)) {
             // 理论上被 must_rotate 挡住；真出现说明计数错乱，保守放弃会话。
