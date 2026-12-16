@@ -97,6 +97,7 @@ import sys
 import threading
 import time
 import wave
+import weakref
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -266,12 +267,16 @@ class AudioServer(ThreadingHTTPServer):
     _started_at = None
     _disk_state = None
     _disk_lock = threading.Lock()
+    locks_lock = threading.Lock()
+    session_locks = weakref.WeakValueDictionary()
 
     def __init__(self, address, output, key, min_free_bytes=None):
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self.key = key
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()          # 只保护索引/状态：sealing、WAV/job 发布
+        self.locks_lock = threading.Lock()    # 保护 session_locks 索引
+        self.session_locks = weakref.WeakValueDictionary()
         self.assembly_cv = threading.Condition()
         self.assemblies = set()   # 正在 finish 的会话，防止同一会话并发重复合成
         self.sealing = set()      # 已通过校验、正在发布 WAV 的会话
@@ -281,6 +286,16 @@ class AudioServer(ThreadingHTTPServer):
         self._disk_state = None
         self.check_disk()         # 启动时打一次水位日志；低水位不阻止启动
         super().__init__(address, AudioHandler)
+
+    def _session_lock(self, session):
+        """Per-session lock: slice writes and the seal window for this session."""
+        key = str(session)
+        with self.locks_lock:
+            lock = self.session_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self.session_locks[key] = lock
+            return lock
 
     def disk_free(self):
         """Data directory free bytes; None means it cannot be determined."""
@@ -333,12 +348,13 @@ class AudioServer(ThreadingHTTPServer):
 
     def save_slice(self, session, seq, pcm):
         part = session / f"{seq:03d}.pcm"
-        with self.lock:
+        with self._session_lock(session):
             if part.exists():
                 return 204 if part.read_bytes() == pcm else 409
-            if (self._session_key(session) in self.sealing
-                    or session.with_suffix(".wav").exists()):
-                return 409
+            with self.lock:
+                if (self._session_key(session) in self.sealing
+                        or session.with_suffix(".wav").exists()):
+                    return 409
             if not session.exists():
                 # 低水位只拦新会话；已有会话允许继续收片。
                 _, low = self.check_disk()
@@ -348,8 +364,13 @@ class AudioServer(ThreadingHTTPServer):
                     return 503
             session.mkdir(parents=True, exist_ok=True)
             pending = part.with_suffix(".tmp")
-            pending.write_bytes(pcm)
-            pending.replace(part)
+            try:
+                # 320 KB 写盘不持全局锁，只占本会话锁；其他会话和 poll 不受影响。
+                pending.write_bytes(pcm)
+                pending.replace(part)
+            except Exception:
+                pending.unlink(missing_ok=True)
+                raise
         return 204
 
     def finish(self, session, count, frames):
@@ -375,27 +396,32 @@ class AudioServer(ThreadingHTTPServer):
                 self.assembly_cv.notify_all()
 
     def _finish(self, session, count, frames):
-        # 每次 finish 都检查水位；低水位只拒绝尚未建立的新会话。
-        _, low = self.check_disk()
-        if low and not session.exists():
-            print(f"REJECT disk_low finish dev={short_device(session.parent.name)}", flush=True)
-            return 503, {"error": "insufficient disk space"}
-        self.recover_session(session, drop_dangling=False)
-        wav = session.with_suffix(".wav")
-        job = session / JOB_NAME
-        with self.lock:
+        key = self._session_key(session)
+        # 本会话锁只覆盖“收尾判定 + 封口”：与 save_slice 的写盘串行，
+        # 但合成、fsync、写 WAV 都在锁外，不影响其他会话和 poll。
+        with self._session_lock(session):
+            # 每次 finish 都检查水位；低水位只拒绝尚未建立的新会话。
+            _, low = self.check_disk()
+            if low and not session.exists():
+                print(f"REJECT disk_low finish dev={short_device(session.parent.name)}",
+                      flush=True)
+                return 503, {"error": "insufficient disk space"}
+            self.recover_session(session, drop_dangling=False)
+            wav = session.with_suffix(".wav")
+            job = session / JOB_NAME
             parts, missing, invalid, unexpected = self._inspect(session, count, frames)
             if missing or invalid or unexpected:
                 return 409, {"error": "finish mismatch", "missing": missing,
                              "invalid": invalid, "unexpected": unexpected,
                              "expected": count}
-            wav_ready, job_ready = wav.exists(), job.exists()
-            if job_ready and not wav_ready:
-                # 旧状态：job 指向不存在的 WAV，删掉旧 job 并按本次请求重建。
-                job.unlink(missing_ok=True)
-                job_ready = False
-            if not (wav_ready and job_ready):
-                self.sealing.add(self._session_key(session))
+            with self.lock:
+                wav_ready, job_ready = wav.exists(), job.exists()
+                if job_ready and not wav_ready:
+                    # 旧状态：job 指向不存在的 WAV，删掉旧 job 并按本次请求重建。
+                    job.unlink(missing_ok=True)
+                    job_ready = False
+                if not (wav_ready and job_ready):
+                    self.sealing.add(key)
         if wav_ready and job_ready:
             return 204, None
 
@@ -439,23 +465,39 @@ class AudioServer(ThreadingHTTPServer):
 
     @staticmethod
     def _inspect(session, count, frames):
-        """返回 (按序分片, 缺失序号, 尺寸不符序号, 多余文件名)。"""
+        """返回 (按序分片, 缺失序号, 尺寸不符序号, 多余文件名)。
+
+        非末片必须是完整 320000 B；末片允许短尾，只要总帧数等于 finish 声明的
+        frames。短尾必须是整帧，且不能超过一个完整分片。
+        """
         by_name = {part.name: part for part in session.glob("*.pcm")}
         ordered, missing, invalid = [], [], []
         expected = set()
         for index in range(count):
             name = f"{index:03d}.pcm"
             expected.add(name)
-            required = SLICE_BYTES if index < count - 1 else (
-                frames - (count - 1) * FRAMES_PER_SLICE) * FRAME_BYTES
             part = by_name.get(name)
             if part is None:
                 missing.append(index)
-            elif part.stat().st_size != required:
-                invalid.append(index)
+                continue
+            size = part.stat().st_size
+            if index < count - 1:
+                if size != SLICE_BYTES:
+                    invalid.append(index)
+                else:
+                    ordered.append(part)
             else:
-                ordered.append(part)
+                # 末片：1 帧到一整个分片，且必须整帧。
+                if not (0 < size <= SLICE_BYTES) or size % FRAME_BYTES:
+                    invalid.append(index)
+                else:
+                    ordered.append(part)
         unexpected = sorted(set(by_name) - expected)
+        if not missing and not invalid and not unexpected:
+            actual_frames = sum(part.stat().st_size // FRAME_BYTES for part in ordered)
+            if actual_frames != frames and count - 1 not in invalid:
+                invalid.append(count - 1)
+        invalid.sort()
         return ordered, missing, invalid, unexpected
 
     def _assemble_wav(self, session, parts):

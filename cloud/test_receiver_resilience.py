@@ -143,6 +143,68 @@ class FinishMismatchTest(ReceiverCase):
         self.assertEqual((status, body), (204, b""))
 
 
+class TailSliceTest(ReceiverCase):
+    def read_frames(self):
+        with wave.open(str(self.session.with_suffix(".wav")), "rb") as audio:
+            samples = audio.getnframes()
+            return samples * audio.getnchannels() * audio.getsampwidth() // FRAME_BYTES
+
+    def test_short_last_slice_is_accepted(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1, size=FRAME_BYTES), 204)
+        status, body = self.post("finish/2/501")
+        self.assertEqual((status, body), (204, b""))
+        self.assertEqual(self.read_frames(), 501)
+        self.assertTrue((self.session / "job.json").exists())
+
+    def test_short_middle_slice_is_rejected(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1, size=FRAME_BYTES), 204)
+        self.assertEqual(self.put_slice(2), 204)
+        status, body = self.post("finish/3/1001")
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["invalid"], [1])
+        self.assertFalse(self.session.with_suffix(".wav").exists())
+
+    def test_frame_count_mismatch_is_rejected(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1), 204)
+        status, body = self.post("finish/2/999")
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["invalid"], [1])
+        self.assertFalse(self.session.with_suffix(".wav").exists())
+
+    def test_full_slices_still_publish(self):
+        self.assertEqual(self.put_slice(0), 204)
+        self.assertEqual(self.put_slice(1), 204)
+        status, body = self.post("finish/2/1000")
+        self.assertEqual((status, body), (204, b""))
+        self.assertEqual(self.read_frames(), 1000)
+
+
+class SessionLockTest(ReceiverCase):
+    def test_same_session_shares_lock_and_sessions_differ(self):
+        other = Path(self.temp.name) / self.other / "abcdefabcdefabcdefabcdef"
+        first = self.server._session_lock(self.session)
+        self.assertIs(first, self.server._session_lock(self.session))
+        self.assertIsNot(first, self.server._session_lock(other))
+
+    def test_slice_write_does_not_hold_global_lock(self):
+        observed = []
+        original = Path.write_bytes
+
+        def wrapper(path, data):
+            acquired = self.server.lock.acquire(blocking=False)
+            if acquired:
+                self.server.lock.release()
+            observed.append(acquired)
+            return original(path, data)
+
+        with mock.patch.object(Path, "write_bytes", wrapper):
+            self.assertEqual(self.server.save_slice(self.session, 0, bytes(FRAME_BYTES)), 204)
+        self.assertEqual(observed, [True])
+
+
 class LockScopeTest(ReceiverCase):
     def test_poll_and_other_device_upload_are_not_blocked_by_assembly(self):
         self.assertEqual(self.put_slice(0), 204)

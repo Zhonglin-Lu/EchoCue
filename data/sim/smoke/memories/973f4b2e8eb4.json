@@ -1,0 +1,30 @@
+{
+  "device": "973f4b2e8eb4",
+  "updated": 1797436631.3934274,
+  "memories": [
+    {
+      "id": "t_6f6de383d971",
+      "type": "todo",
+      "content": "交物理作业",
+      "due": "今天",
+      "due_at": "2026-12-16T23:52:11",
+      "due_version": 1,
+      "reminder": {
+        "state": "fired",
+        "version": 1,
+        "fired_at": 1797436631.392763
+      },
+      "people": [],
+      "owner": "self",
+      "source": {
+        "session": "000000000000000000000000",
+        "quote": "交物理作业",
+        "start": 0.0,
+        "end": 1.0
+      },
+      "confidence": 0.8,
+      "status": "pending",
+      "created": 1797436631.392023
+    }
+  ]
+}
