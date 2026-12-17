@@ -2,8 +2,8 @@
   "scenario": "disconnect",
   "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect",
-  "started": "2026-12-17T00:59:39",
-  "elapsed_s": 62.283,
+  "started": "2026-12-17T22:15:44",
+  "elapsed_s": 63.3,
   "environment": {
     "python": "3.13.5",
     "platform": "Linux-6.18.5-x86_64-with-glibc2.41"
@@ -32,12 +32,12 @@
     {
       "name": "disconnect.asr_exit_0",
       "ok": true,
-      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/85f3f8f2218f/987e41ee3e1087c9e0a6ceac/transcript.json (0.01 s)"
+      "detail": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/c533ce0fa782/cfb1df4d2153bee282a72bdd/transcript.json (0.01 s)"
     },
     {
       "name": "disconnect.wav_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/85f3f8f2218f/987e41ee3e1087c9e0a6ceac.wav"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/c533ce0fa782/cfb1df4d2153bee282a72bdd.wav"
     },
     {
       "name": "disconnect.wav_params",
@@ -57,7 +57,7 @@
     {
       "name": "disconnect.wav_digest",
       "ok": true,
-      "detail": "内容哈希 e6042d8bea8281fd 与上传字节不符"
+      "detail": "内容哈希 a11e07035270c39a 与上传字节不符"
     },
     {
       "name": "disconnect.pcm_parts",
@@ -72,7 +72,7 @@
     {
       "name": "disconnect.job_exists",
       "ok": true,
-      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/85f3f8f2218f/987e41ee3e1087c9e0a6ceac"
+      "detail": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect/c533ce0fa782/cfb1df4d2153bee282a72bdd"
     },
     {
       "name": "disconnect.job_fields",
@@ -121,17 +121,17 @@
       "frames": 6000,
       "slices": 12,
       "bytes": 3840000,
-      "elapsed": 61.626,
+      "elapsed": 61.679,
       "retry_count": 32
     },
     "outage": {
       "configured_s": 60.0,
       "attempts_failed": 32,
       "failed_slice": 5,
-      "first_failure": 1797440379.572,
-      "slice_recovered": 1797440441.083,
-      "observed_outage_s": 61.511,
-      "wall_seconds": 61.626
+      "first_failure": 1797516945.477,
+      "slice_recovered": 1797517006.994,
+      "observed_outage_s": 61.517,
+      "wall_seconds": 61.679
     },
     "poll_timeline": {
       "samples": 62,
@@ -148,7 +148,7 @@
         "--once"
       ],
       "returncode": 0,
-      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/85f3f8f2218f/987e41ee3e1087c9e0a6ceac/transcript.json (0.01 s)",
+      "stdout": "WARNING: stub backend produces empty transcripts; use it only to check the pipeline\nTRANSCRIBED /workspace/EchoCue-sts6z8e2/data/sim/disconnect/c533ce0fa782/cfb1df4d2153bee282a72bdd/transcript.json (0.01 s)",
       "stderr": ""
     },
     "retry_events": [
@@ -156,28 +156,28 @@
         "kind": "upload_error",
         "seq": 5,
         "attempt": 1,
-        "at": 1797440379.572,
+        "at": 1797516945.477,
         "error": "UploadDropped: link dropped after 1664000 bytes (slice-in-flight had sent 64000 bytes)"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 2,
-        "at": 1797440380.072,
+        "at": 1797516945.977,
         "error": "NetworkDown: simulated blackout: no route"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 3,
-        "at": 1797440381.073,
+        "at": 1797516946.977,
         "error": "NetworkDown: simulated blackout: no route"
       },
       {
         "kind": "upload_error",
         "seq": 5,
         "attempt": 4,
-        "at": 1797440383.073,
+        "at": 1797516948.978,
         "error": "NetworkDown: simulated blackout: no route"
       }
     ]

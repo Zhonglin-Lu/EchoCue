@@ -2,17 +2,23 @@
 
 import io
 import json
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import wave
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 import asr_worker
 import receiver
+import store
 from receiver import AudioHandler, AudioServer, FRAME_BYTES, RATE, SLICE_BYTES
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.badge_sim.badge import Badge
 
 
 class Transport:
@@ -79,6 +85,61 @@ class ReceiverCase(unittest.TestCase):
             audio.setsampwidth(2)
             audio.setframerate(RATE)
             audio.writeframes(b"\x00" * (frames * FRAME_BYTES))
+
+
+class ReminderReliabilityTest(ReceiverCase):
+    def setUp(self):
+        super().setUp()
+        self.server.poll_seen = {}
+        self.due = (datetime.now() - timedelta(minutes=5)).replace(microsecond=0).isoformat()
+        store.save(self.server.output, self.device, {
+            "device": self.device, "memories": [{
+                "id": "t_reminder", "type": "todo", "content": "吃药",
+                "due": "今天 08:00", "due_at": self.due, "due_version": 1,
+                "status": "pending", "owner": "self",
+                "reminder": {"state": "armed", "version": 1, "fired_at": None},
+            }], "requests": []})
+
+    def reminder(self):
+        return store.load(self.server.output, self.device)["memories"][0]["reminder"]
+
+    def test_failed_response_keeps_reminder_armed_and_redelivers(self):
+        delivered = self.server.deliver_poll(self.device, lambda payload: False)
+        self.assertFalse(delivered)
+        self.assertEqual(self.reminder()["state"], "armed")
+        payload, ids, _ = self.server.poll(self.device)
+        self.assertEqual([item["task_id"] for item in payload["reminders"]], ["t_reminder"])
+        self.assertEqual(ids, ["t_reminder"])
+
+    def test_successful_response_marks_fired_and_does_not_redeliver(self):
+        delivered = self.server.deliver_poll(self.device, lambda payload: True)
+        self.assertTrue(delivered)
+        self.assertEqual(self.reminder()["state"], "fired")
+        payload, _, _ = self.server.poll(self.device)
+        self.assertEqual(payload["reminders"], [])
+
+    def test_device_suppresses_duplicate_same_due_version(self):
+        class Response:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def json(self):
+                return self.payload
+
+        payload = {"now": 1, "confirm": [], "requests": [], "reminders": [
+            {"task_id": "t_reminder", "content": "吃药", "due": "今天 08:00",
+             "due_at": self.due, "due_version": 1, "fired_at": 1}]}
+        actions = []
+        badge = Badge.__new__(Badge)
+        badge.versions = {}
+        badge.fired = set()
+        badge.poll = lambda timeout=10: Response(payload)
+        badge._act = lambda body: (actions.append(body) or (200, {"state": "acked"}))
+        first, _ = badge.poll_round()
+        second, _ = badge.poll_round()
+        self.assertEqual(first["reminders"][0]["action"], "ack_reminder")
+        self.assertEqual(second["reminders"][0]["action"], "duplicate_suppressed")
+        self.assertEqual(len(actions), 1)  # 同一 due_version 只响一次
 
 
 class SliceTimeoutTest(ReceiverCase):

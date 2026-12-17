@@ -24,6 +24,7 @@ class Badge:
         self.session = protocol.new_session_id()
         self.client = HttpClient(host, port, key, faults if faults is not None else FaultProfile())
         self.versions = {}          # 设备侧已知 due_version
+        self.fired = set()          # (task_id, due_version) 已响过，模拟 TODO_MAX_FIRED
         self.events = []            # 供报告引用的时间线
 
     # ---------- 音频上传 ----------
@@ -167,14 +168,20 @@ class Badge:
         for item in payload.get("reminders") or []:
             task_id, version = item["task_id"], item.get("due_version")
             local = self.versions.get(task_id)
+            key = (task_id, version)
             entry = {"task_id": task_id, "due_version": version, "local_version": local}
             if local is not None and local > version:
                 entry["action"] = "discard_stale"
+            elif key in self.fired:
+                # 设备侧 TODO_MAX_FIRED：同一 due_version 已经响过，重复响应不再响铃。
+                entry["action"] = "duplicate_suppressed"
             elif ack:
                 status, body = self._act({"action": "ack_reminder", "task_id": task_id,
                                           "due_version": version})
                 entry.update({"action": "ack_reminder", "status": status,
                               "state": (body or {}).get("state")})
+                if status == 200:
+                    self.fired.add(key)
             record["reminders"].append(entry)
         return record, payload
 

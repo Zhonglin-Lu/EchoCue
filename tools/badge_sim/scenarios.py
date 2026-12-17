@@ -385,22 +385,22 @@ def run_device_api(report, server, badge, seeded):
     report.check("poll.no_duplicate_reminder", not payload2.get("reminders"),
                  payload2.get("reminders"))
 
-    # at-most-once 提醒：投递即落盘，设备读不到响应就永久丢失
+    # 提醒可靠性：响应没写出时保持 armed，下一次 poll 重投
     lossy = Badge(server.host, server.port, server.key)
     overdue = fixtures.add_overdue_task(server.output, lossy.device)
     lossy.abandon_poll()
     time.sleep(0.2)
     later = lossy.poll().json() or {}
     state = (fixtures.task_snapshot(server.output, lossy.device)["tasks"][0]["reminder"] or {})
-    report.check("reminder.at_most_once_lost_on_disconnect",
-                 not later.get("reminders") and state.get("state") == "fired"
+    report.check("reminder.retry_after_disconnect",
+                 len(later.get("reminders") or []) == 1 and state.get("state") == "armed"
                  and state.get("acked_at") is None,
                  {"reminders": later.get("reminders"), "reminder": state})
     report.observe("reminder.disconnect_probe",
-                   f"任务 {overdue['id']} 的提醒在设备掉线的那次 poll 中已置为 fired，"
-                   f"再次 poll 不再返回（at-most-once，无重发）")
-    report.finding("提醒投递是 at-most-once 且没有 ack 前的重发：设备在收到响应前掉线，"
-                   "这一条提醒就永久丢失（receiver.py 文档已声明，但设备侧没有补偿机制）。")
+                   f"任务 {overdue['id']} 的提醒在设备掉线的那次 poll 中没有被标 fired，"
+                   f"下一次 poll 重新投递")
+    report.finding("提醒改为「响应成功写出后才标 fired」：设备在收到响应前掉线，"
+                   "提醒保持 armed 并在下一次 poll 重投；设备侧按 due_version/已响记录去重。")
 
 
 # --------------------------------------------------------------------------- 场景：30 分钟

@@ -1,9 +1,9 @@
 {
-  "started": "2026-12-17T00:57:55",
+  "started": "2026-12-17T22:14:00",
   "scenarios": {
     "smoke": {
       "ok": true,
-      "elapsed_s": 0.74,
+      "elapsed_s": 0.775,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/smoke"
     },
@@ -15,19 +15,19 @@
     },
     "disconnect": {
       "ok": true,
-      "elapsed_s": 62.283,
+      "elapsed_s": 63.3,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/disconnect"
     },
     "concurrent": {
       "ok": true,
-      "elapsed_s": 1.82,
+      "elapsed_s": 3.639,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/concurrent"
     },
     "long-session": {
       "ok": true,
-      "elapsed_s": 3.577,
+      "elapsed_s": 4.25,
       "failed": [],
       "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/long-session"
     }

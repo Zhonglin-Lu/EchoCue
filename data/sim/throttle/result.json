@@ -2,7 +2,7 @@
   "scenario": "throttle",
   "ok": true,
   "run_dir": "/workspace/EchoCue-sts6z8e2/data/sim/throttle",
-  "started": "2026-12-17T00:57:56",
+  "started": "2026-12-17T22:14:01",
   "elapsed_s": 102.839,
   "environment": {
     "python": "3.13.5",
@@ -12,7 +12,7 @@
     {
       "name": "throttle.fast_slice_204",
       "ok": true,
-      "detail": "16.004s / HTTP 204"
+      "detail": "16.003s / HTTP 204"
     },
     {
       "name": "throttle.slow_slice_204",
@@ -43,13 +43,13 @@
   "observations": [
     {
       "name": "throttle.budget",
-      "detail": "20000 B/s → 16.004s；8000 B/s → 40.003s；1000 B/s → 46.721s 后失败"
+      "detail": "20000 B/s → 16.003s；8000 B/s → 40.003s；1000 B/s → 46.721s 后失败"
     }
   ],
   "metrics": {
     "fast_slice": {
       "bps": 20000,
-      "seconds": 16.004,
+      "seconds": 16.003,
       "status": 204
     },
     "slow_slice": {

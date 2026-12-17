@@ -8,6 +8,7 @@
 
 import json
 import socket
+import struct
 import time
 from dataclasses import dataclass
 
@@ -181,11 +182,15 @@ class HttpClient:
         if delay > 0:
             time.sleep(delay)
 
-    def abandon(self, path, timeout=5.0, settle=0.05):
-        """发出请求后立刻断开：模拟设备在读到响应前掉线。"""
+    def abandon(self, path, timeout=5.0, settle=0.0):
+        """发出请求后立刻 RST 断开：让服务端写响应时真正遇到 BrokenPipe。"""
         sock = self._connect(timeout)
         try:
             sock.sendall(self._head("GET", path, {}))
-            time.sleep(settle)
+            if settle:
+                time.sleep(settle)
+            # SO_LINGER(1,0) 关闭时发 RST，而不是等缓冲区正常 FIN。
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                            struct.pack("ii", 1, 0))
         finally:
             sock.close()

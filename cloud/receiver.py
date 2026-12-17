@@ -713,8 +713,8 @@ class AudioServer(ThreadingHTTPServer):
     def poll(self, device):
         """组装一次轮询响应：提醒 → 改期请求 → 待确认，按字节封顶分页。
 
-        单个响应不超过 POLL_MAX_BYTES；放不下的条目留到下一次。提醒只有真正放进
-        本次响应才标记 fired，未放下的继续保持 armed。
+        单个响应不超过 POLL_MAX_BYTES；放不下的条目留到下一次。提醒只放进本次
+        响应，但 fired 由 deliver_poll() 在响应成功写出后提交；写失败保持 armed。
         """
         _, tasks = task_model()
         now = time.time()
@@ -748,9 +748,27 @@ class AudioServer(ThreadingHTTPServer):
                 stopped = self._fill_page(payload, "requests", request_views, device)
             if not stopped:
                 self._fill_page(payload, "confirm", confirm_views, device)
-            if selected_reminders:
-                tasks.mark_reminders_fired(self.output, device, selected_reminders, now=now)
-        return payload
+        return payload, selected_reminders, now
+
+    def commit_reminders(self, device, reminder_ids, now):
+        """响应已成功写出后再标 fired；写失败时保持 armed，下一次重投。"""
+        if not reminder_ids:
+            return
+        _, tasks = task_model()
+        try:
+            with self.lock:
+                tasks.mark_reminders_fired(self.output, device, reminder_ids, now=now)
+        except OSError as error:
+            print(f"REMINDER_COMMIT_FAILED device_prefix={device[:6]} "
+                  f"count={len(reminder_ids)} error={error}", flush=True)
+
+    def deliver_poll(self, device, send):
+        """build → send → commit。send 返回 False 表示响应没有成功写出。"""
+        payload, reminder_ids, now = self.poll(device)
+        if not send(payload):
+            return False
+        self.commit_reminders(device, reminder_ids, now)
+        return True
 
     def _fill_page(self, payload, name, views, device):
         """按时间顺序下发未发过的一页；一轮发完后再从头开始。"""
@@ -983,7 +1001,7 @@ class AudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def reply_json(self, status, payload):
-        """回一个 JSON 响应；客户端中途断开时只关连接，不让异常冒到线程外。"""
+        """回一个 JSON 响应；返回 body 是否成功写出，供提醒提交判断。"""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._sent_bytes = len(body)
         try:
@@ -992,8 +1010,11 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+            self.wfile.flush()
+        except OSError:
             self.close_connection = True
+            return False
+        return True
 
     def authorized(self):
         """共享密钥校验：受控测试期只有这一把全设备共享密钥，逐设备认证尚未落实。"""
@@ -1064,12 +1085,11 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.reply(404)
             return
         try:
-            payload = self.server.poll(route.group(1))
+            self.server.deliver_poll(
+                route.group(1), lambda payload: self.reply_json(200, payload))
         except OSError as error:
             self.log_error("storage error: %s", error)
             self.reply_json(500, {"error": "storage error"})
-            return
-        self.reply_json(200, payload)
 
     def do_POST(self):
         if not self.authorized():
