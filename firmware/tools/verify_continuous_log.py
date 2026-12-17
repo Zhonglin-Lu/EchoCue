@@ -294,8 +294,11 @@ def check_cont(entries, tolerance_ms):
                        f"{len(new_reminders)} 条 REMINDER_NEW 没有对应的 RING/DEFERRED"))
     elif shown:
         deferred = [e for e in shown if e.msg.startswith("REMINDER_DEFERRED ")]
+        ring_rec = [e for e in shown if e.msg.startswith("REMINDER_RING ") and
+                    e.fields.get("recording") == "1"]
         checks.append(("cont 1: 提醒在录音中可见", PASS,
-                       f"{len(shown)} 条提醒事件，其中延后响铃 {len(deferred)} 条"))
+                       f"{len(shown)} 条提醒事件（RING recording=1: {len(ring_rec)}，"
+                       f"延后响铃: {len(deferred)}）"))
     else:
         checks.append(("cont 1: 提醒在录音中可见", BLOCKED,
                        "日志窗口内没有到点提醒，无法验证（需注入或等到点）"))

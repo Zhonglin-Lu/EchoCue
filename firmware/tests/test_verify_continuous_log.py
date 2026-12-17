@@ -44,14 +44,16 @@ def record_log(rotation=False, slices=180, largest=38000, slice_ms=None,
 
 
 def cont_log(intervals=(300000,) * 6, fail=False, ring=True, slice_ms=None,
-             poll_skip=False, reminder=False, reminder_new_only=False):
+             poll_skip=False, poll_unmarked=False, reminder=False,
+             reminder_new_only=False):
     lines = [
         "I (1000) audio_probe: SESSION_START continuous=1 seconds=1800",
         status("START", 1000, 0, 0, largest=38000),
     ]
+    mark = "0" if poll_unmarked else "1"
     for t in (1000, 6000, 11000, 16000):
         lines.append(f"I ({t}) todo_poll: POLL_OK now=0 confirm=0 requests=0 reminders=0 "
-                     f"bytes=100 heap=60000->60000 recording=1")
+                     f"bytes=100 heap=60000->60000 recording={mark}")
     if poll_skip:
         lines.append("I (20000) todo_poll: POLL_SKIP recording in progress")
     if reminder or reminder_new_only:
@@ -117,6 +119,15 @@ def main():
     code, out = run(cont_log(slice_ms=[1500] * 10, poll_skip=True), "--scenario", "cont")
     expect("cont 轮询被跳过失败", code == 1 and "POLL_SKIP" in out, f"code={code}\n{out}")
 
+    code, out = run(cont_log(slice_ms=[1500] * 10, poll_unmarked=True),
+                    "--scenario", "cont")
+    expect("轮询未标 recording 失败", code == 1 and "未标记 recording=1" in out,
+           f"code={code}\n{out}")
+
+    code, out = run(cont_log(slice_ms=[1500] * 10), "--scenario", "cont")
+    expect("缺提醒证据判 BLOCKED", code == 2 and "日志窗口内没有到点提醒" in out,
+           f"code={code}\n{out}")
+
     code, out = run(cont_log(slice_ms=[1500] * 10, reminder_new_only=True),
                     "--scenario", "cont")
     expect("提醒无 RING/DEFERRED 失败", code == 1 and "没有对应的 RING" in out,
@@ -133,7 +144,9 @@ def main():
     expect("内存不足失败", code == 1 and "最大连续块不足" in out, f"code={code}\n{out}")
 
     code, out = run(cont_log(), "--scenario", "cont")
-    expect("缺 SLICE_DONE 判无法判定", code == 2 and "无法判定" in out, f"code={code}\n{out}")
+    expect("缺 SLICE_DONE 判无法判定",
+           code == 2 and "无法判定" in out and "没有 SLICE_DONE" in out,
+           f"code={code}\n{out}")
 
     code, out = run("I (1000) audio_probe: hello\n", "--scenario", "auto")
     expect("无会话判无法判定", code == 2 and "场景识别" in out, f"code={code}\n{out}")

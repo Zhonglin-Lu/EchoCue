@@ -1,4 +1,5 @@
 #include "probe.h"
+#include "probe_logic.h"
 #include "remind.h"
 
 #include <stdatomic.h>
@@ -248,7 +249,7 @@ static void do_poll(void) {
         return;
     }
     // 普通录音仍跳过轮询；常开录音必须继续每 5 秒轮询，采集不中断。
-    if (probe_recording() && !probe_recording_continuous()) {
+    if (!probe_logic_poll_allowed(probe_recording(), probe_recording_continuous())) {
         ESP_LOGW(TAG, "POLL_SKIP recording in progress");
         return;
     }

@@ -1,5 +1,6 @@
 #include "probe.h"
 #include "remind.h"
+#include "probe_logic.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -374,7 +375,7 @@ static void chime_task(void *arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         // 常开录音中到点：屏幕先提示，提示音等录音结束再响（at-most-once）。
-        if (probe_recording()) {
+        if (probe_logic_defer_chime(probe_recording())) {
             ESP_LOGI(TAG, "REMINDER_DEFERRED reason=recording");
             while (probe_recording()) vTaskDelay(pdMS_TO_TICKS(200));
         }
@@ -488,8 +489,10 @@ static void toggle_recording(void) {
 // ---- 页面优先级与按键语义 ----
 
 static page_t page_of(const todo_store_t *s) {
-    if (active) return PAGE_STATUS;            // 录音中保持原界面，不退化
-    if (s->ringing >= 0) return PAGE_REMINDER;
+    // 决策抽到 probe_logic，主机可测；这里只做枚举到页面的映射。
+    probe_view_t view = probe_logic_view(active, continuous_mode, s->ringing >= 0);
+    if (view == PROBE_VIEW_REMINDER) return PAGE_REMINDER;
+    if (view == PROBE_VIEW_CONTINUOUS || view == PROBE_VIEW_RECORDING) return PAGE_STATUS;
     if (s->request_count) return PAGE_REQUEST;
     if (s->confirm_count) return PAGE_CONFIRM;
     return PAGE_STATUS;
@@ -758,7 +761,8 @@ static void render_status(bool ready, unsigned error, unsigned seconds, unsigned
         if (atomic_load(&probe_session.stop) || atomic_load(&probe_session.capture_done))
             title = "正在保存";
         else
-            title = continuous_mode ? "常开录音中" : "录音中";
+            title = probe_logic_view(active, continuous_mode, ring != NULL) ==
+                            PROBE_VIEW_CONTINUOUS ? "常开录音中" : "录音中";
     } else {
         title = have_result ? (error == PROBE_OK ? "已保存" : "录音失败")
                             : ready ? "就绪" : "等待 Wi-Fi";

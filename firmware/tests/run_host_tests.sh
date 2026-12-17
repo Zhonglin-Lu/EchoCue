@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 主机单测：只覆盖纯逻辑（环形缓冲 / 会话轮转），不需要 ESP-IDF。
+# 主机单测：只覆盖纯逻辑（环形缓冲 / 会话轮转 / 常开决策），不需要 ESP-IDF。
 #
 # 用法：
 #   bash firmware/tests/run_host_tests.sh
@@ -15,10 +15,12 @@ $CC $CFLAGS test_ring_buffer.c ../sales_audio/main/ring_buffer.c -o build/test_r
 $CC $CFLAGS test_frame_assembler.c ../sales_audio/main/frame_assembler.c \
     ../sales_audio/main/ring_buffer.c -o build/test_frame_assembler
 $CC $CFLAGS test_session_rotation.c ../sales_audio/main/session_rotation.c -o build/test_session_rotation
+$CC $CFLAGS test_probe_logic.c ../sales_audio/main/probe_logic.c -o build/test_probe_logic
 $CC $CFLAGS sim_ring_drops.c ../sales_audio/main/ring_buffer.c -o build/sim_ring_drops
 
 ./build/test_ring_buffer
 ./build/test_frame_assembler
 ./build/test_session_rotation
+./build/test_probe_logic
 ./build/sim_ring_drops
 echo "host tests: all passed"
