@@ -161,6 +161,7 @@ def record(root, device, changes, now=None):
         return []
     file = path(root)
     file.parent.mkdir(parents=True, exist_ok=True)
+    _terminate(file)
     with file.open("a", encoding="utf-8") as handle:
         for event in fresh:
             handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
@@ -173,6 +174,23 @@ def _write(file, lines):
     pending = file.with_name(file.name + ".tmp")
     pending.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
     pending.replace(file)
+
+
+def _terminate(file):
+    """日志末尾若是崩溃留下的半行（没有换行），先补一个换行。
+
+    不补的话下一条事件会粘在坏行后面，一起变成非法 JSON，把好事件也丢掉。
+    补一个换行就把损坏隔离在单独一行里，read() 跳过它即可。
+    """
+    try:
+        if not file.exists() or not file.stat().st_size:
+            return
+        with file.open("rb+") as handle:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
+    except OSError:
+        pass
 
 
 def plan_rotation(root, max_bytes=None):

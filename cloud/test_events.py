@@ -125,6 +125,18 @@ class TestEventOutbox(EventTestCase):
         self.assertEqual(third["events"], [])
         self.assertEqual(third["next_cursor"], 3)
 
+    def test_corrupt_half_line_is_isolated(self):
+        task = self.add()
+        # 模拟崩溃留下的半行：没有换行，且不是合法 JSON
+        with events.path(self.root).open("a", encoding="utf-8") as handle:
+            handle.write('{"event_id": "e_broken", "type": "memory.added"')
+        store.update_status(self.root, DEVICE, task["id"], "confirmed")
+        stored = events.load(self.root)
+        self.assertEqual([item["type"] for item in stored],
+                         [events.TYPE_ADDED, events.TYPE_CONFIRMED])
+        self.assertEqual([item["event_id"] for item in events.read(self.root)["events"]],
+                         [item["event_id"] for item in stored])
+
     def test_cursor_beyond_end_returns_empty_page(self):
         self.add()
         page = events.read(self.root, cursor=99)
