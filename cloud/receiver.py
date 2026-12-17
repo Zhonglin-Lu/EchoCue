@@ -183,6 +183,14 @@ POLL_MAX_BYTES = 5500
 # 设备侧定长字段（remind.h）：服务端先按字节截断，避免单条超长把整页撑爆。
 DEVICE_TEXT_LIMITS = {"content": 96, "due": 48, "owner": 32,
                       "referent": 96, "kind": 16, "new_due": 48}
+# 输入上限：合法请求最长路径约 70 字符、头部 5 个左右，这里留足余量。
+# 超限在 parse_request 阶段直接拒绝（414 / 431），不进入路由与业务逻辑。
+MAX_URL_LENGTH = 2048
+MAX_HEADER_COUNT = 32
+MAX_HEADER_BYTES = 8192
+MAX_HEADER_LINE = 2048
+# 合法设备每片 500 个 chunk（一帧一个），留 8 倍余量；防 1 字节 chunk 洪水。
+MAX_CHUNKS_PER_SLICE = 4096
 
 
 def _clip_text(value, field):
@@ -266,6 +274,30 @@ def redact_path(path):
     safe = re.sub(r"[0-9a-fA-F]{64}", "<redacted-key>", path)
     safe = re.sub(r"(/v1/(?:audio|device)/[a-f0-9]{6})[a-f0-9]{6}", r"\1******", safe)
     return safe[:200]
+
+
+def validate_ids(device, session_id=None):
+    """路径白名单：设备 12 位、会话 24 位小写十六进制，别的形状一律拒绝。
+
+    路由正则已经限制了形状，这里再做一次「拼路径之前」的强制校验：
+    以后新增路由忘了写正则可控字符时，也不会把 ../、绝对路径、Unicode 变体带进文件系统。
+    """
+    if not isinstance(device, str) or not DEVICE_DIR.fullmatch(device):
+        raise ValueError("invalid device id")
+    if session_id is not None and (not isinstance(session_id, str)
+                                   or not SESSION_DIR.fullmatch(session_id)):
+        raise ValueError("invalid session id")
+
+
+def session_path(root, device, session_id):
+    """拼出会话目录，并确认解析后仍在数据根目录内（防符号链接逃逸）。"""
+    validate_ids(device, session_id)
+    base = Path(root).resolve()
+    candidate = base / device / session_id
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError("session path escapes data root")
+    return candidate
 
 
 def session_is_orphan(session):
@@ -1019,6 +1051,44 @@ class AudioHandler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(3)
 
+    def _reject_input(self, status, code, detail=""):
+        """输入超限/越界：回明确状态码并留一行结构化日志，然后断开连接。"""
+        print(json.dumps({"event": "reject", "code": code, "status": status,
+                          "detail": str(detail)[:120],
+                          "path": redact_path(getattr(self, "path", "-") or "-")},
+                         ensure_ascii=False), flush=True)
+        self._status = status
+        self.close_connection = True
+        try:
+            self.reply_json(status, {"error": code})
+        except OSError:
+            pass
+
+    def parse_request(self):
+        """在进入路由前限制 URL 与头部体积，并拒绝非 origin-form 的请求行。"""
+        if not super().parse_request():
+            return False
+        problem = None
+        if not self.path.startswith("/"):
+            problem = (400, "invalid_request_target")
+        elif len(self.path) > MAX_URL_LENGTH:
+            problem = (414, "url_too_long")
+        elif len(self.headers) > MAX_HEADER_COUNT:
+            problem = (431, "too_many_headers")
+        else:
+            total = sum(len(name) + len(value) + 4 for name, value in self.headers.items())
+            longest = max((len(name) + len(value) for name, value in self.headers.items()),
+                          default=0)
+            if total > MAX_HEADER_BYTES:
+                problem = (431, "headers_too_large")
+            elif longest > MAX_HEADER_LINE:
+                problem = (431, "header_line_too_long")
+        if problem:
+            self._reject_input(problem[0], problem[1],
+                               f"path_len={len(self.path)} headers={len(self.headers)}")
+            return False
+        return True
+
     def handle_one_request(self):
         """Time one request and emit exactly one structured log line."""
         self._started = time.perf_counter()
@@ -1026,6 +1096,12 @@ class AudioHandler(BaseHTTPRequestHandler):
         self._sent_bytes = 0
         try:
             super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError):
+            # 客户端半路断开（含慢速攻击与主动 RST）：不当异常刷栈，只留一行日志。
+            self.close_connection = True
+            print(json.dumps({"event": "client_reset",
+                              "path": redact_path(getattr(self, "path", "-") or "-")},
+                             ensure_ascii=False), flush=True)
         finally:
             if self._status is not None:
                 self._log_request()
@@ -1169,8 +1245,12 @@ class AudioHandler(BaseHTTPRequestHandler):
                 or self.headers.get("Content-Length") is not None):
             raise ValueError("expected chunked data")
         body = bytearray()
+        chunks = 0
         deadline = time.monotonic() + slice_timeout()
         while time.monotonic() < deadline:
+            chunks += 1
+            if chunks > MAX_CHUNKS_PER_SLICE:
+                raise ValueError("too many chunks")
             raw_size = self.rfile.readline(16)
             if not re.fullmatch(rb"[0-9a-fA-F]{1,6}\r\n", raw_size):
                 raise ValueError("invalid chunk header")
@@ -1251,18 +1331,21 @@ class AudioHandler(BaseHTTPRequestHandler):
         if not match:
             if not self.authorized():
                 return
+            if path.startswith("/v1/audio/"):
+                # 形状不合法的音频路由（穿越、绝对路径、超长 id）统一 400 并留日志
+                self._reject_input(400, "invalid_audio_path")
+                return
             self.reply(404)
             return
         device, session_id, seq, count, frames = match.groups()
         if not self.authorized(device):
             return
-        session = self.server.output / device / session_id
         try:
+            session = session_path(self.server.output, device, session_id)
             if seq is not None:
+                if not 0 <= int(seq) < MAX_SLICES:
+                    raise ValueError(f"slice seq out of range: {seq}")
                 if not self.limit(device, "slice"):
-                    return
-                if int(seq) >= MAX_SLICES:
-                    self.reply(400)
                     return
                 body = self.read_slice()
                 if not self.verify_request_signature(device, "POST", path, body):
@@ -1280,8 +1363,8 @@ class AudioHandler(BaseHTTPRequestHandler):
                     self.reply(status)
                 else:
                     self.reply_json(status, payload)
-        except (ValueError, TimeoutError):
-            self.reply(400)
+        except (ValueError, TimeoutError) as error:
+            self._reject_input(400, "invalid_request", error)
         except wave.Error as error:
             self.log_error("wav error: %s", error)
             self.reply(500)
