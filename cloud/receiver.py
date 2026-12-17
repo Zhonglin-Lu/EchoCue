@@ -104,6 +104,18 @@ orphan_sessions 等计数，不含设备 id、密钥或文件路径。
 未 finish 且没有 job.json 的会话目录可用以下命令只读检查；只有显式给出小时数才会删除：
     python3 receiver.py --output data --report-orphans
     python3 receiver.py --output data --report-orphans --cleanup-orphans-hours 24
+
+启动时会打印一行 DATA_USAGE（总字节数、会话数、WAV/transcript/events 各自的字节与文件数），
+只统计不删除。过期数据的清理走独立命令，默认 dry-run 之外才真正删除：
+    python3 retention.py --data data --dry-run
+    python3 retention.py --data data
+
+================== 6) 每设备限流 ==================
+slice / finish / poll 各自一个内存令牌桶，按设备 id 隔离，互不影响；超限返回
+429 application/json（含 bucket 与 retry_after），并带 Retry-After 响应头（整数秒）。
+默认值见 cloud/ratelimit.py，均可用 ECHOCUE_RL_<桶>_RATE / _BURST 覆盖；
+设备空闲 10 分钟后桶自动回收。默认值按 32 KB/s 实时留了约 20 倍余量，
+正常上传一个会话不会触发限流。
 """
 
 import argparse
@@ -122,6 +134,8 @@ from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+import ratelimit
 
 RATE = 16000
 FRAME_BYTES = 640
@@ -336,6 +350,7 @@ class AudioServer(ThreadingHTTPServer):
     locks_lock = threading.Lock()
     session_locks = weakref.WeakValueDictionary()
     poll_seen = {}
+    limiter = None          # 测试替身默认不限流；真实实例在 __init__ 里创建
 
     def __init__(self, address, output, key, min_free_bytes=None):
         self.output = Path(output)
@@ -350,6 +365,7 @@ class AudioServer(ThreadingHTTPServer):
         self.sealing = set()      # 已通过校验、正在发布 WAV 的会话
         self.min_free_bytes = (min_free_bytes_from_env() if min_free_bytes is None
                                else int(min_free_bytes))
+        self.limiter = ratelimit.Limiter(ratelimit.limits_from_env())
         self._started_at = time.monotonic()
         self._disk_state = None
         self.check_disk()         # 启动时打一次水位日志；低水位不阻止启动
@@ -1033,7 +1049,7 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         self.end_headers()
 
-    def reply_json(self, status, payload):
+    def reply_json(self, status, payload, headers=None):
         """回一个 JSON 响应；返回 body 是否成功写出，供提醒提交判断。"""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._sent_bytes = len(body)
@@ -1041,6 +1057,8 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
             self.wfile.flush()
@@ -1048,6 +1066,19 @@ class AudioHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return False
         return True
+
+    def limit(self, device, bucket):
+        """按设备令牌桶限流：超限回 429 + Retry-After，并断开连接（请求体未读）。"""
+        limiter = getattr(self.server, "limiter", None)
+        if limiter is None:
+            return True
+        allowed, retry = limiter.take(device, bucket)
+        if allowed:
+            return True
+        self.reply_json(429, {"error": "rate limited", "bucket": bucket, "retry_after": retry},
+                        headers={"Retry-After": str(retry)})
+        self.close_connection = True
+        return False
 
     def authorized(self):
         """共享密钥校验：受控测试期只有这一把全设备共享密钥，逐设备认证尚未落实。"""
@@ -1122,6 +1153,8 @@ class AudioHandler(BaseHTTPRequestHandler):
         if not route or route.group(2) != "poll":
             self.reply(404)
             return
+        if not self.limit(route.group(1), "poll"):
+            return
         try:
             self.server.deliver_poll(
                 route.group(1), lambda payload: self.reply_json(200, payload))
@@ -1163,6 +1196,8 @@ class AudioHandler(BaseHTTPRequestHandler):
         session = self.server.output / device / session_id
         try:
             if seq is not None:
+                if not self.limit(device, "slice"):
+                    return
                 if int(seq) >= MAX_SLICES:
                     self.reply(400)
                     return
@@ -1170,6 +1205,8 @@ class AudioHandler(BaseHTTPRequestHandler):
             elif self.headers.get("Content-Length") != "0" or self.headers.get("Transfer-Encoding") is not None:
                 self.reply(400)
             else:
+                if not self.limit(device, "finish"):
+                    return
                 status, payload = self.server.finish(session, int(count), int(frames))
                 if payload is None:
                     self.reply(status)
@@ -1228,6 +1265,9 @@ def main():
         with AudioServer((args.bind, args.port), args.output, local_key(args.output, create=True)) as server:
             server.recover_pending()
             print(f"Listening on {args.bind}:{server.server_port}; saving under {args.output}", flush=True)
+            # 启动时只统计用量并打日志，不在这里删除任何东西（清理走 retention.py）。
+            from retention import log_usage
+            log_usage(args.output)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

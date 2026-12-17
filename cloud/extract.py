@@ -12,6 +12,7 @@ from pathlib import Path
 import store
 import tasks
 import timeparse
+from retention import mark_extracted, release_wav
 
 CUE = {
     "todo": r"(提交|上交|交|截止|ddl|作业|报告|论文|实验|准备|复习|考试|答辩|汇报)",
@@ -374,6 +375,22 @@ def main():
                           "time_unrecognized": outcome["request"].get("time_unrecognized"),
                           "candidates": [item["task_id"] for item in outcome["request"]["candidates"]]},
                          ensure_ascii=False), flush=True)
+
+    # 抽取成功：写标记后立即释放 WAV（默认「抽取成功后即删」，待产品确认）。
+    # 标记写失败时保留音频，交给 retention.py 的 7 天失败保留策略。
+    device, session = transcript.get("device"), transcript.get("session")
+    if device and session:
+        session_dir = args.data / device / session
+        marker = {"at": time.time(), "backend": args.backend, "items": len(items),
+                  "added": len(added), "intents": len(intents)}
+        try:
+            mark_extracted(session_dir, marker)
+        except OSError as error:
+            print(f"EXTRACT_MARK_FAILED {type(error).__name__}: {error}", flush=True)
+        else:
+            wav = args.data / device / (transcript.get("wav") or f"{session}.wav")
+            if release_wav(wav):
+                print(f"WAV_RELEASED {wav}", flush=True)
 
 
 if __name__ == "__main__":

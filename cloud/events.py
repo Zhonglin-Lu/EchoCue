@@ -19,12 +19,18 @@
 
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
 FILE_NAME = "events.jsonl"
+ARCHIVE_DIR = "events"
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
+# 轮转阈值：events.jsonl 超过该字节数就把前缀搬到 events/ 归档文件。
+# 默认 4 MiB 是工程值，待产品确认；可用 ECHOCUE_EVENTS_MAX_BYTES 覆盖（0 表示不轮转）。
+DEFAULT_MAX_BYTES = 4 * 1024 * 1024
+MAX_BYTES_ENV = "ECHOCUE_EVENTS_MAX_BYTES"
 
 TYPE_ADDED = "memory.added"
 TYPE_RESCHEDULED = "memory.rescheduled"
@@ -42,6 +48,33 @@ STATUS_TYPES = {
 
 def path(root):
     return Path(root) / FILE_NAME
+
+
+def archive_dir(root):
+    return Path(root) / ARCHIVE_DIR
+
+
+def archive_files(root):
+    """已归档的事件段，按文件名（序号）升序排列，永远排在当前日志之前。"""
+    folder = archive_dir(root)
+    if not folder.exists():
+        return []
+    return sorted(item for item in folder.glob("*.jsonl") if item.is_file())
+
+
+def max_bytes_from_env(default=DEFAULT_MAX_BYTES):
+    raw = os.environ.get(MAX_BYTES_ENV)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"WARNING invalid {MAX_BYTES_ENV}={raw!r}; using {default}", flush=True)
+        return default
+    if value < 0:
+        print(f"WARNING negative {MAX_BYTES_ENV}={raw!r}; using {default}", flush=True)
+        return default
+    return value
 
 
 def event_id(device, memory_id, revision):
@@ -76,28 +109,34 @@ def _build(device, kind, memory, revision, now):
 
 
 def load(root):
-    """按写入顺序读出全部事件，并按 event_id 去重（保留第一次出现）。"""
-    file = path(root)
-    if not file.exists():
-        return []
-    try:
-        lines = file.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return []
+    """按写入顺序读出全部事件（归档段 + 当前日志），并按 event_id 去重。
+
+    归档只搬走当前日志的前缀，所以「归档段在前、当前日志在后」拼起来
+    就是原始顺序，游标不会因为轮转而错位。
+    """
     events, seen = [], set()
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
+    files = archive_files(root)
+    active = path(root)
+    if active.exists():
+        files = files + [active]
+    for file in files:
         try:
-            event = json.loads(line)
-        except ValueError:
-            continue  # 崩溃留下的半行忽略，后面的事件照常可读
-        identity = event.get("event_id")
-        if not identity or identity in seen:
+            lines = file.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
             continue
-        seen.add(identity)
-        events.append(event)
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # 崩溃留下的半行忽略，后面的事件照常可读
+            identity = event.get("event_id")
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+            events.append(event)
     return events
 
 
@@ -126,7 +165,59 @@ def record(root, device, changes, now=None):
         for event in fresh:
             handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
         handle.flush()
+    rotate(root, max_bytes_from_env())
     return fresh
+
+
+def _write(file, lines):
+    pending = file.with_name(file.name + ".tmp")
+    pending.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    pending.replace(file)
+
+
+def plan_rotation(root, max_bytes=None):
+    """算出轮转方案：返回 (要搬走的行, 保留的行, 阈值)。
+
+    不需要轮转时第一项为空列表。只搬前缀、保留尾部，所以
+    「归档段 + 当前日志」拼起来仍是原始顺序，游标不会因为轮转而错位。
+    """
+    limit = max_bytes_from_env() if max_bytes is None else int(max_bytes)
+    file = path(root)
+    if limit <= 0 or not file.exists():
+        return [], [], limit
+    try:
+        if file.stat().st_size <= limit:
+            return [], [], limit
+        raw = file.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return [], [], limit
+    # 尾部保留到大约半个阈值，避免每次追加都触发一次轮转。
+    keep, kept = [], 0
+    for line in reversed(raw):
+        size = len(line.encode("utf-8")) + 1
+        if keep and kept + size > limit // 2:
+            break
+        keep.append(line)
+        kept += size
+    keep.reverse()
+    return raw[:len(raw) - len(keep)], keep, limit
+
+
+def rotate(root, max_bytes=None):
+    """按 plan_rotation 把前缀搬进 events/ 归档段，返回搬走的行数（幂等）。"""
+    prefix, keep, _ = plan_rotation(root, max_bytes)
+    if not prefix:
+        return 0
+    folder = archive_dir(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    number = len(archive_files(root)) + 1
+    target = folder / f"{number:06d}.jsonl"
+    while target.exists():
+        number += 1
+        target = folder / f"{number:06d}.jsonl"
+    _write(target, prefix)
+    _write(path(root), keep)
+    return len(prefix)
 
 
 def read(root, cursor=0, limit=DEFAULT_LIMIT):
