@@ -74,7 +74,27 @@ POST /v1/audio/<device>/<session>/finish/<count>/<frames>。
 外完成，job.json 只在 WAV 落盘后原子发布，启动时会修复上次崩溃留下的半发布状态。
 任务数据落在 <output>/memories/<device>.json，由 cloud/store.py 管理。
 
-================== 4) 运维接口 ==================
+================== 4) 事件拉取：GET /v1/events?cursor=N&limit=M ==================
+给 Agent Team 的只读接口，与设备协议无关，不引入推送。鉴权同样用共享密钥
+（X-Device-Key），因此只适合在内网/受控测试期使用。
+响应：200 application/json
+    {
+      "events": [                         # 按发生顺序，每条都是一个记忆变更
+        {"event_id": "e_...", "type": "memory.added|memory.rescheduled|
+         memory.confirmed|memory.completed|memory.dismissed",
+         "device": "<12 位设备 id>", "memory_id": "t_...", "memory_type": "todo",
+         "revision": "added|due:<n>|status:<s>", "at": 1796000000.0,
+         "memory": {...}}                 # 变更后的完整记忆快照
+      ],
+      "next_cursor": 3, "has_more": false, "total": 3
+    }
+cursor 是「已消费的事件条数」，从 0 开始；读取不改变日志，处理成功后再用 next_cursor
+继续拉取。同一段重复拉取会重复返回同样的事件（at-least-once），消费端按 event_id 去重。
+limit 默认 100，范围 1..500；cursor 超过末尾按末尾处理。事件日志在 <output>/events.jsonl，
+只追加、不改写；同一变更重复提交只产生一个事件。
+400 表示 cursor / limit 非法，403 表示密钥缺失或不匹配。
+
+================== 5) 运维接口 ==================
 GET /healthz 不需要鉴权，返回 uptime_seconds、data_free_bytes、sessions_on_disk、
 orphan_sessions 等计数，不含设备 id、密钥或文件路径。
 磁盘低于 ECHOCUE_MIN_FREE_BYTES（默认 500 MB）时，新会话的 slice 与 finish 返回 503，
@@ -101,6 +121,7 @@ import weakref
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 RATE = 16000
 FRAME_BYTES = 640
@@ -112,6 +133,7 @@ JOB_NAME = "job.json"
 PREFIX = re.compile(r"/v1/audio/([a-f0-9]{12})/([a-f0-9]{24})/"
                     r"(?:slice/(\d{1,3})|finish/(\d{1,3})/(\d{1,5}))")
 DEVICE_ROUTE = re.compile(r"/v1/device/([a-f0-9]{12})/(poll|action)")
+EVENTS_PATH = "/v1/events"
 KEY = re.compile(r"[a-f0-9]{64}")
 # 数据目录里只有 <session>.wav / <session>.tmp / <session>.part 属于接收端。
 SESSION_FILE = re.compile(r"[a-f0-9]{24}\.(?:wav|tmp|part)")
@@ -149,6 +171,17 @@ def _clip_text(value, field):
 
 def _poll_size(payload):
     return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _int_param(params, name, default):
+    """取一个整数查询参数；缺省用默认值，非法值抛 ValueError。"""
+    values = params.get(name)
+    if not values:
+        return default
+    try:
+        return int(values[-1])
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer") from None
 
 
 def _time_key(value):
@@ -1075,12 +1108,17 @@ class AudioHandler(BaseHTTPRequestHandler):
         raise ValueError("slice timed out")
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/healthz":
+        parts = urlsplit(self.path)
+        if parts.path == "/healthz":
             self.reply_json(200, self.server.health())
             return
         if not self.authorized():
             return
-        route = DEVICE_ROUTE.fullmatch(self.path)
+        if parts.path == EVENTS_PATH:
+            status, payload = self.handle_events(parts.query)
+            self.reply_json(status, payload)
+            return
+        route = DEVICE_ROUTE.fullmatch(parts.path)
         if not route or route.group(2) != "poll":
             self.reply(404)
             return
@@ -1090,6 +1128,21 @@ class AudioHandler(BaseHTTPRequestHandler):
         except OSError as error:
             self.log_error("storage error: %s", error)
             self.reply_json(500, {"error": "storage error"})
+
+    def handle_events(self, query):
+        """只读事件拉取：cursor 为已消费条数，limit 为单页上限。"""
+        import events
+        params = parse_qs(query, keep_blank_values=True)
+        try:
+            cursor = _int_param(params, "cursor", 0)
+            limit = _int_param(params, "limit", events.DEFAULT_LIMIT)
+        except ValueError as error:
+            return 400, {"error": str(error)}
+        if cursor < 0:
+            return 400, {"error": "cursor must be >= 0"}
+        if not 1 <= limit <= events.MAX_LIMIT:
+            return 400, {"error": f"limit must be 1..{events.MAX_LIMIT}"}
+        return 200, events.read(self.server.output, cursor=cursor, limit=limit)
 
     def do_POST(self):
         if not self.authorized():

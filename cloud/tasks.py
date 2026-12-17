@@ -8,6 +8,7 @@
 import secrets
 import time
 
+import events
 import store
 import timeparse
 from store import ACTIVE_STATUSES, normalize
@@ -112,6 +113,9 @@ def apply_reschedule(root, device, task_id, new_due, new_due_at):
         memory["due_version"] = version
         memory["reminder"] = reminder_record(version, "armed")
         store.save(root, device, data)
+        # 改期是「同一条记忆的新一版」：revision 用 due_version，重复改到同一时间不会重复发事件。
+        events.record(root, device,
+                      [(events.TYPE_RESCHEDULED, memory, events.due_revision(version))])
         return memory
     return None
 

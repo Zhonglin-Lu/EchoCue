@@ -36,6 +36,11 @@ REFERENT_TAIL = re.compile(r"(的时间点?|的日期|的截止日期|的截止�
 REFERENT_HEAD = re.compile(r"^(?:把|将|那个|这个|那件|这件|那条|这条|它|他|她|咱们|我们|我|你|请|麻烦)+")
 RESCHEDULE_KIND = "reschedule"
 
+# 连续录音抽取窗口：ASR 段间静音超过 30 秒切窗；单窗文本上限 3000 字符。
+# 这两个值是工程默认，不是产品验收参数；超长段优先拆窗，避免整段被丢掉。
+WINDOW_GAP_SECONDS = 30.0
+WINDOW_MAX_CHARS = 3000
+
 SYSTEM_PROMPT = """你是学生随身助理的记忆抽取器。输入是一段学生日常对话的转写文本。
 只抽取这四类信息：
 - todo：待办，有明确动作或截止时间
@@ -127,6 +132,90 @@ def locate(segments, quote):
     return None, None
 
 
+def _segment_start(segment):
+    value = segment.get("start")
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def _segment_end(segment, start):
+    value = segment.get("end")
+    return float(value) if isinstance(value, (int, float)) else start
+
+
+def _split_segment(segment, max_chars):
+    """把超长单段按字符拆开，并按字符比例分配绝对起止时间。"""
+    text = segment["text"]
+    if len(text) <= max_chars:
+        return [segment]
+    start = _segment_start(segment)
+    end = _segment_end(segment, start)
+    chunks = [text[index:index + max_chars] for index in range(0, len(text), max_chars)]
+    pieces = []
+    total = len(text)
+    cursor = 0
+    for chunk in chunks:
+        chunk_start = start + (end - start) * cursor / total
+        cursor += len(chunk)
+        chunk_end = start + (end - start) * cursor / total
+        piece = dict(segment)
+        piece.update({"text": chunk, "start": round(chunk_start, 3),
+                      "end": round(chunk_end, 3)})
+        pieces.append(piece)
+    return pieces
+
+
+def build_windows(transcript, gap_seconds=WINDOW_GAP_SECONDS, max_chars=WINDOW_MAX_CHARS):
+    """按 ASR 段间空隙切窗，并给每个窗口保留绝对时间偏移。
+
+    - 空隙 >= gap_seconds 时切窗；
+    - 单窗文本超过 max_chars 时切窗；
+    - 单个超长段按字符拆成多段，时间按字符比例分配；
+    - 整段静音返回空列表，不调用 LLM。
+    """
+    raw = [dict(segment) for segment in transcript.get("segments") or []]
+    segments = []
+    for segment in raw:
+        text = segment.get("text") or ""
+        if not text.strip():
+            continue
+        start = _segment_start(segment)
+        segment["start"] = start
+        segment["end"] = _segment_end(segment, start)
+        segments.append(segment)
+    if not segments and (transcript.get("text") or "").strip():
+        segments = [{"text": transcript["text"], "start": 0.0, "end": 0.0}]
+
+    chunks = []
+    for segment in segments:
+        chunks.extend(_split_segment(segment, max_chars))
+
+    windows = []
+    current = []
+    for segment in chunks:
+        if current and segment["start"] - current[-1]["end"] >= gap_seconds:
+            windows.append(current)
+            current = []
+        # 换行分隔符也计入长度上限，保证 window["text"] 本身不超限。
+        current_chars = sum(len(item["text"]) for item in current) + max(0, len(current) - 1)
+        cost = len(segment["text"]) + (1 if current else 0)
+        if current and current_chars + cost > max_chars:
+            windows.append(current)
+            current = []
+        current.append(segment)
+    if current:
+        windows.append(current)
+
+    result = []
+    for index, items in enumerate(windows):
+        text = "\n".join(item["text"] for item in items)
+        start = items[0]["start"]
+        end = items[-1]["end"]
+        result.append({"index": index, "text": text, "start": start, "end": end,
+                       "segments": items,
+                       "prompt": f"[{start:.3f}-{end:.3f}] {text}"})
+    return result
+
+
 def extract_rules(transcript, now=None, **_):
     """Fallback used until an LLM backend is configured: cue words plus date patterns.
 
@@ -134,28 +223,29 @@ def extract_rules(transcript, now=None, **_):
     """
     items = []
     intents = []
-    for segment in transcript.get("segments", []):
-        text = (segment.get("text") or "").strip()
-        if not text:
-            continue
-        intent = detect_reschedule(text, now)
-        if intent:
-            intent.update({"session": transcript["session"],
-                           "start": segment.get("start"), "end": segment.get("end")})
-            intents.append(intent)
-            continue
-        found = timeparse.find_time(text)
-        due = found[0] if found else None
-        owner, people = detect_owner(text)
-        for kind, pattern in CUE.items():
-            cues = re.findall(pattern, text, re.IGNORECASE)
-            if not cues:
+    for window in build_windows(transcript):
+        for segment in window["segments"]:
+            text = (segment.get("text") or "").strip()
+            if not text:
                 continue
-            confidence = min(0.9, 0.5 + 0.2 * bool(due) + 0.1 * (len(cues) > 1))
-            items.append(build_item(transcript["session"], kind, text,
-                                    due, people, text,
-                                    segment.get("start"), segment.get("end"), confidence,
-                                    owner=owner, now=now))
+            intent = detect_reschedule(text, now)
+            if intent:
+                intent.update({"session": transcript["session"],
+                               "start": segment.get("start"), "end": segment.get("end")})
+                intents.append(intent)
+                continue
+            found = timeparse.find_time(text)
+            due = found[0] if found else None
+            owner, people = detect_owner(text)
+            for kind, pattern in CUE.items():
+                cues = re.findall(pattern, text, re.IGNORECASE)
+                if not cues:
+                    continue
+                confidence = min(0.9, 0.5 + 0.2 * bool(due) + 0.1 * (len(cues) > 1))
+                items.append(build_item(transcript["session"], kind, text,
+                                        due, people, text,
+                                        segment.get("start"), segment.get("end"), confidence,
+                                        owner=owner, now=now))
     return {"items": items, "intents": intents}
 
 
@@ -204,22 +294,13 @@ def parse_intents(transcript, content, now=None):
     return intents
 
 
-def extract_llm(transcript, model="Qwen/Qwen2.5-72B-Instruct",
-                base_url="https://api-inference.modelscope.cn/v1", api_key=None, timeout=60,
-                now=None, **_):
-    """OpenAI-compatible chat completion; the API key is read from MODELSCOPE_API_KEY by default.
-
-    输出字段已对齐新结构（owner / reschedule），但没有凭据，尚未实测。
-    """
-    key = api_key or os.environ.get("MODELSCOPE_API_KEY")
-    if not key:
-        raise ValueError("Set MODELSCOPE_API_KEY or pass --api-key")
+def _chat_completion(prompt, model, base_url, key, timeout):
     body = json.dumps({
         "model": model,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": transcript.get("text", "")},
+            {"role": "user", "content": prompt},
         ],
     }).encode("utf-8")
     request = urllib.request.Request(
@@ -229,12 +310,35 @@ def extract_llm(transcript, model="Qwen/Qwen2.5-72B-Instruct",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read().decode("utf-8"))
-    content = payload["choices"][0]["message"]["content"]
-    return {"items": parse_items(transcript, content, now),
-            "intents": parse_intents(transcript, content, now)}
+    return payload["choices"][0]["message"]["content"]
 
 
-BACKENDS = {"rules": extract_rules, "llm": extract_llm}
+def extract_llm(transcript, model="Qwen/Qwen2.5-72B-Instruct",
+                base_url="https://api-inference.modelscope.cn/v1", api_key=None, timeout=60,
+                now=None, _chat=None, **_):
+    """OpenAI-compatible chat completion, one call per window.
+
+    window["prompt"] 带绝对时间偏移；窗口切分与长度上限见 build_windows()。
+    _chat 仅供无 API key 的 stub 测试注入。
+    """
+    key = api_key or os.environ.get("MODELSCOPE_API_KEY")
+    if _chat is None and not key:
+        raise ValueError("Set MODELSCOPE_API_KEY or pass --api-key")
+    chat = _chat or (lambda prompt: _chat_completion(prompt, model, base_url, key, timeout))
+    items, intents = [], []
+    for window in build_windows(transcript):
+        content = chat(window["prompt"])
+        items.extend(parse_items(transcript, content, now=now))
+        intents.extend(parse_intents(transcript, content, now=now))
+    return {"items": items, "intents": intents}
+
+
+def extract_stub(transcript, now=None, **_):
+    """无 API key 的确定性 stub：仍走同一套窗口切分/合并，便于验证边界。"""
+    return extract_rules(transcript, now=now)
+
+
+BACKENDS = {"rules": extract_rules, "stub": extract_stub, "llm": extract_llm}
 
 
 def main():

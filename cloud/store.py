@@ -5,6 +5,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+import events
+
 TYPES = ("todo", "key_point", "idea", "commitment")
 STATUSES = ("pending", "confirmed", "done", "dismissed")
 # 未完成状态：只有这些任务参与判重、才是改期候选、才会到点提醒
@@ -95,6 +97,10 @@ def append(root, device, items, now=None):
         added.append(item)
     if added:
         save(root, device, data)
+        # 只有真正新增的记忆才进事件流；重复提交在这里天然没有事件。
+        events.record(root, device,
+                      [(events.TYPE_ADDED, item, events.added_revision()) for item in added],
+                      now=moment)
     return added
 
 
@@ -119,13 +125,20 @@ def search(root, device, query):
 
 
 def update_status(root, device, memory_id, status):
+    """改状态；状态没变时不落盘、不产生事件（重复提交必须幂等）。"""
     if status not in STATUSES:
         raise ValueError(f"Unknown status: {status}")
     data = load(root, device)
     for memory in data["memories"]:
         if memory["id"] == memory_id:
+            if memory.get("status") == status:
+                return memory
             memory["status"] = status
             save(root, device, data)
+            kind = events.STATUS_TYPES.get(status)
+            if kind:
+                events.record(root, device,
+                              [(kind, memory, events.status_revision(status))])
             return memory
     return None
 
