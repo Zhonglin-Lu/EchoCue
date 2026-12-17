@@ -247,7 +247,8 @@ static void do_poll(void) {
         ESP_LOGW(TAG, "POLL_SKIP wifi not ready");
         return;
     }
-    if (probe_recording()) {
+    // 普通录音仍跳过轮询；常开录音必须继续每 5 秒轮询，采集不中断。
+    if (probe_recording() && !probe_recording_continuous()) {
         ESP_LOGW(TAG, "POLL_SKIP recording in progress");
         return;
     }
@@ -318,9 +319,10 @@ static void do_poll(void) {
     remind_unlock();
     cJSON_Delete(root);
 
-    ESP_LOGI(TAG, "POLL_OK now=%lld confirm=%u requests=%u reminders=%u bytes=%u heap=%u->%u",
+    ESP_LOGI(TAG, "POLL_OK now=%lld confirm=%u requests=%u reminders=%u bytes=%u heap=%u->%u "
+             "recording=%u",
              (long long)now_value, confirm_n, request_n, reminder_n, (unsigned)total, heap_before,
-             (unsigned)esp_get_free_heap_size());
+             (unsigned)esp_get_free_heap_size(), probe_recording() ? 1u : 0u);
 }
 
 static bool post_action(const char *body, int len, int *status) {
@@ -545,7 +547,8 @@ int remind_next_ring(void) {
             r->pending_ring = false;
             store.ringing = (int)i;
             found = (int)i;
-            ESP_LOGI(TAG, "REMINDER_RING task=%s due_version=%d", r->task_id, r->due_version);
+            ESP_LOGI(TAG, "REMINDER_RING task=%s due_version=%d recording=%u", r->task_id,
+                     r->due_version, probe_recording() ? 1u : 0u);
             break;
         }
     }

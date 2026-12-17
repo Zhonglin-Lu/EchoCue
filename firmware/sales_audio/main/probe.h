@@ -97,3 +97,5 @@ void probe_rotate_session(const char *reason);
 // 供轮询 / 响铃任务读取，不暴露内部静态量。
 bool probe_wifi_ok(void);
 bool probe_recording(void);
+// 常开模式（cont 1）且正在采集。普通录音返回 false。
+bool probe_recording_continuous(void);

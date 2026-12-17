@@ -257,6 +257,48 @@ def check_cont(entries, tolerance_ms):
             status = WARN
             detail += "；有会话被放弃，采集未停但该段无 WAV"
         checks.append(("cont 1: ring_overwrites 可见", status, detail))
+
+    polls = [e for e in after if e.msg.startswith("POLL_OK ")]
+    skips = [e for e in after if "POLL_SKIP recording in progress" in e.msg]
+    if skips:
+        checks.append(("cont 1: 录音期间持续轮询", FAIL,
+                       f"仍出现 {len(skips)} 次 POLL_SKIP recording in progress"))
+    elif not polls:
+        checks.append(("cont 1: 录音期间持续轮询", FAIL, "录音会话内没有 POLL_OK"))
+    else:
+        marked = [e for e in polls if e.fields.get("recording") == "1"]
+        if not marked:
+            checks.append(("cont 1: 录音期间持续轮询", FAIL,
+                           f"{len(polls)} 次 POLL_OK 均未标记 recording=1"))
+        else:
+            stamps = [e.ts for e in marked if e.ts is not None]
+            if len(stamps) < 3:
+                checks.append(("cont 1: 录音期间持续轮询", BLOCKED,
+                               f"POLL_OK 样本不足（{len(stamps)} 次），无法核对 5 s 间隔"))
+            else:
+                gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+                med = statistics.median(gaps)
+                detail = (f"n={len(stamps)}, median={med / 1000:.1f}s, "
+                          f"max={max(gaps) / 1000:.1f}s")
+                if 3000 <= med <= 8000:
+                    checks.append(("cont 1: 录音期间持续轮询", PASS, detail))
+                else:
+                    checks.append(("cont 1: 录音期间持续轮询", FAIL,
+                                   detail + "；中位间隔偏离 5 s"))
+
+    new_reminders = [e for e in after if e.msg.startswith("REMINDER_NEW ")]
+    shown = [e for e in after if e.msg.startswith("REMINDER_RING ") or
+             e.msg.startswith("REMINDER_DEFERRED ")]
+    if new_reminders and not shown:
+        checks.append(("cont 1: 提醒在录音中可见", FAIL,
+                       f"{len(new_reminders)} 条 REMINDER_NEW 没有对应的 RING/DEFERRED"))
+    elif shown:
+        deferred = [e for e in shown if e.msg.startswith("REMINDER_DEFERRED ")]
+        checks.append(("cont 1: 提醒在录音中可见", PASS,
+                       f"{len(shown)} 条提醒事件，其中延后响铃 {len(deferred)} 条"))
+    else:
+        checks.append(("cont 1: 提醒在录音中可见", BLOCKED,
+                       "日志窗口内没有到点提醒，无法验证（需注入或等到点）"))
     return checks
 
 

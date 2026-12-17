@@ -91,6 +91,7 @@ static void show_key_toast(const char *text) {
 static int show_battery = -1;
 static int show_mv = -1;
 static bool screen_on = true;
+static bool cont_screen_lit;  // 常开录音时屏幕保持低亮度常亮
 static int64_t wake_until_us;
 static int64_t start_us;
 
@@ -105,9 +106,11 @@ static SemaphoreHandle_t audio_mutex;   // 串行化 capture 与响铃对 codec 
 static TaskHandle_t chime_task_handle;
 static atomic_bool chime_busy;
 static atomic_bool chime_stop;
+static atomic_bool chime_playing;  // 只有真正出声时才允许按键打断
 
 bool probe_wifi_ok(void) { return atomic_load(&wifi_ready); }
 bool probe_recording(void) { return active; }
+bool probe_recording_continuous(void) { return active && continuous_mode; }
 
 // ---- 环形缓冲 / 会话 id 的临界区封装 ----
 // ESP32-C3 是单核，但采集与上传两个任务会互相抢占；640 B 的 memcpy 必须
@@ -369,10 +372,15 @@ static void chime_task(void *arg) {
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        // 录音中绝不响铃。提醒是 at-most-once，所以这里等录音结束而不是丢弃。
-        while (probe_recording()) vTaskDelay(pdMS_TO_TICKS(200));
+        // 常开录音中到点：屏幕先提示，提示音等录音结束再响（at-most-once）。
+        if (probe_recording()) {
+            ESP_LOGI(TAG, "REMINDER_DEFERRED reason=recording");
+            while (probe_recording()) vTaskDelay(pdMS_TO_TICKS(200));
+        }
         if (audio_mutex) xSemaphoreTake(audio_mutex, portMAX_DELAY);
+        atomic_store(&chime_playing, true);
         play_chime();
+        atomic_store(&chime_playing, false);
         if (audio_mutex) xSemaphoreGive(audio_mutex);
         atomic_store(&chime_busy, false);
         remind_lock();
@@ -585,7 +593,7 @@ static void poll_buttons(void) {
         bool ok_release = input.button == BSP_BTN_OK && input.kind == BSP_BTN_RELEASE;
         if (ok_press) pressed_at = input.at_us;
         // 提醒页：任意按下立刻停铃。pressed_at 已记下，长按 OK 仍按原逻辑开/停录。
-        if (input.kind == BSP_BTN_PRESS && atomic_load(&chime_busy)) {
+        if (input.kind == BSP_BTN_PRESS && atomic_load(&chime_playing)) {
             atomic_store(&chime_stop, true);
             continue;
         }
@@ -733,23 +741,47 @@ static void clip_utf8(char *dst, size_t cap, const char *src, size_t budget) {
     strncat(dst, "\xE2\x80\xA6", cap - cut - 1);
 }
 
-// 原来的录音状态页，逻辑保持不变，文案改成中文。
-static void render_status(bool ready, unsigned error, unsigned seconds, unsigned slices) {
+// 原来的录音状态页；常开时保持“常开录音中”并叠加到点提醒（不打断采集）。
+static void render_status(bool ready, unsigned error, unsigned seconds, unsigned slices,
+                          const todo_store_t *s) {
     static const char *const errors_cn[] = {
         "无", "编解码器故障", "I2S 读取失败", "I2S 溢出", "队列已满", "上传失败", "录音为空"
     };
-    const char *title = active ? (atomic_load(&probe_session.stop) ||
-                           atomic_load(&probe_session.capture_done) ? "正在保存" : "录音中") :
-                           have_result ? (error == PROBE_OK ? "已保存" : "录音失败") :
-                           ready ? "就绪" : "等待 Wi-Fi";
+    const todo_reminder_t *ring = NULL;
+    if (active && continuous_mode && s && s->ringing >= 0 &&
+        (unsigned)s->ringing < s->reminder_count)
+        ring = &s->reminder[s->ringing];
+
+    const char *title;
+    if (active) {
+        if (atomic_load(&probe_session.stop) || atomic_load(&probe_session.capture_done))
+            title = "正在保存";
+        else
+            title = continuous_mode ? "常开录音中" : "录音中";
+    } else {
+        title = have_result ? (error == PROBE_OK ? "已保存" : "录音失败")
+                            : ready ? "就绪" : "等待 Wi-Fi";
+    }
     lv_label_set_text(headline, title);
-    lv_label_set_text_fmt(details, "%02u:%02u    %u 片\n\n增益 %u dB    ALC %s",
-                          seconds / 60, seconds % 60, slices, gain_db, alc_enabled ? "开" : "关");
-    lv_label_set_text(hint, active ? "长按 OK 停止" : !wifi_started ? "用 USB 配置 Wi-Fi" :
-                      have_result && error ? errors_cn[error] : "长按 OK 录音");
+
+    if (ring) {
+        char content[TODO_TEXT_LEN], due[TODO_DUE_LEN];
+        clip_utf8(content, sizeof(content), ring->content, 54);
+        clip_utf8(due, sizeof(due), ring->due, 22);
+        lv_label_set_text_fmt(details, "提醒 %s\n%s", due[0] ? due : "到点", content);
+        lv_label_set_text(hint, "录音继续 · 停止后响铃");
+    } else {
+        lv_label_set_text_fmt(details, "%02u:%02u    %u 片\n\n增益 %u dB    ALC %s",
+                              seconds / 60, seconds % 60, slices, gain_db,
+                              alc_enabled ? "开" : "关");
+        lv_label_set_text(hint, active ? "长按 OK 停止" : !wifi_started ? "用 USB 配置 Wi-Fi" :
+                          have_result && error ? errors_cn[error] : "长按 OK 录音");
+    }
     lv_obj_set_style_text_color(headline, lv_color_hex(
-        error ? 0xFF998B : active ? 0xFFBB8C : 0xF0F6FA), 0);
-    set_accent(error ? 0xFF8A7A : active ? 0xFFB067 : ready ? 0x4FC3A1 : 0x7E97A8);
+        error ? 0xFF998B : ring ? 0xFFD08A : continuous_mode && active ? 0xFF9A8C :
+        active ? 0xFFBB8C : 0xF0F6FA), 0);
+    set_accent(error ? 0xFF8A7A : ring ? 0xFFC078 : continuous_mode && active ? 0xFF6B6B :
+               active ? 0xFFB067 : ready ? 0x4FC3A1 : 0x7E97A8);
 }
 
 static void render_confirm(const todo_store_t *s) {
@@ -853,7 +885,7 @@ static void update_ui(void) {
 
     // 轮询任务只在解析 JSON 的几毫秒内持锁；这里有界等待，拿不到就本轮不刷新待办页。
     if (!remind_trylock(30)) {
-        render_status(ready, error, seconds, slices);
+        render_status(ready, error, seconds, slices, NULL);
         bsp_lvgl_unlock();
         return;
     }
@@ -863,7 +895,7 @@ static void update_ui(void) {
     if (page == PAGE_REMINDER) render_reminder(s);
     else if (page == PAGE_REQUEST) render_request(s);
     else if (page == PAGE_CONFIRM) render_confirm(s);
-    else render_status(ready, error, seconds, slices);
+    else render_status(ready, error, seconds, slices, s);
     remind_unlock();
 
     // 按键回执：状态页上/下/短按 OK 本来无事可做，不给反馈的话用户只会觉得"键坏了"。
@@ -1079,8 +1111,9 @@ void app_main(void) {
         poll_serial();
         poll_buttons();
         check_pending();
-        // 录音中不响铃；有待响铃的提醒时交给 chime 任务，主循环只发通知。
-        if (!active && !atomic_load(&chime_busy) && remind_next_ring() >= 0) {
+        // 普通录音中不响铃；常开录音允许到点提醒进入 ringing（屏幕提示，提示音延后）。
+        if (!atomic_load(&chime_busy) && (!active || continuous_mode) &&
+            remind_next_ring() >= 0) {
             atomic_store(&chime_stop, false);
             atomic_store(&chime_busy, true);
             xTaskNotifyGive(chime_task_handle);
@@ -1105,6 +1138,18 @@ void app_main(void) {
         if (now - last_log >= 10000000) {
             serial_status(active ? "RUN" : "HEARTBEAT");
             last_log = now;
+        }
+        // 常开录音期间屏幕低亮度常亮，保证“常开录音中/提醒”一直可见。
+        if (continuous_mode && active) {
+            if (!screen_on) screen_on = true;
+            if (!cont_screen_lit) {
+                bsp_display_backlight(20);
+                cont_screen_lit = true;
+            }
+            wake_until_us = now + 2000000;
+        } else if (cont_screen_lit) {
+            cont_screen_lit = false;
+            if (screen_on) bsp_display_backlight(60);
         }
         if (screen_on && now >= wake_until_us) {
             bsp_display_backlight(0);
