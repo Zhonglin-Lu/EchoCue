@@ -1,13 +1,13 @@
 {
-  "device": "ed2f95399398",
-  "updated": 1797521820.5901504,
+  "device": "3cc28659f0b1",
+  "updated": 1797522086.1816056,
   "memories": [
     {
-      "id": "t_25c04fe97727",
+      "id": "t_3009e294415e",
       "type": "todo",
       "content": "周三前提交数据结构实验报告",
       "due": "周三",
-      "due_at": "2026-12-19T23:37:00",
+      "due_at": "2026-12-19T23:41:25",
       "due_version": 1,
       "reminder": {
         "state": "armed",
@@ -24,14 +24,14 @@
       },
       "confidence": 0.8,
       "status": "pending",
-      "created": 1797521820.255439
+      "created": 1797522085.2271311
     },
     {
-      "id": "t_1437b82c80ea",
+      "id": "t_533a92850eb9",
       "type": "todo",
       "content": "周五前提交算法实验报告",
       "due": "下周一晚上八点",
-      "due_at": "2026-12-23T23:37:00",
+      "due_at": "2026-12-23T23:41:25",
       "due_version": 2,
       "reminder": {
         "state": "armed",
@@ -48,20 +48,20 @@
       },
       "confidence": 0.8,
       "status": "done",
-      "created": 1797521820.2569597
+      "created": 1797522085.2288141
     },
     {
-      "id": "t_cebca5d451eb",
+      "id": "t_fc345af182b3",
       "type": "todo",
       "content": "复习线性代数第三章",
       "due": "今天",
-      "due_at": "2026-12-17T23:35:00",
+      "due_at": "2026-12-17T23:39:25",
       "due_version": 1,
       "reminder": {
         "state": "fired",
         "version": 1,
-        "fired_at": 1797521820.569956,
-        "acked_at": 1797521820.5885868
+        "fired_at": 1797522086.162448,
+        "acked_at": 1797522086.180068
       },
       "people": [],
       "owner": "self",
@@ -73,96 +73,96 @@
       },
       "confidence": 0.8,
       "status": "confirmed",
-      "created": 1797521820.2585995
+      "created": 1797522085.230619
     }
   ],
   "requests": [
     {
-      "id": "r_c31bc66d4e14",
+      "id": "r_a9695f06659b",
       "kind": "reschedule",
       "referent": "实验报告",
       "new_due": "下周一晚上八点",
-      "new_due_at": "2026-12-23T23:37:00",
+      "new_due_at": "2026-12-23T23:41:25",
       "quote": "实验报告改到下周一晚上八点",
       "session": "111111111111111111111111",
       "state": "applied",
       "candidates": [
         {
-          "task_id": "t_1437b82c80ea",
+          "task_id": "t_533a92850eb9",
           "content": "周五前提交算法实验报告",
           "due": "周五",
-          "due_at": "2026-12-21T23:37:00",
+          "due_at": "2026-12-21T23:41:25",
           "score": 0.9429
         },
         {
-          "task_id": "t_25c04fe97727",
+          "task_id": "t_3009e294415e",
           "content": "周三前提交数据结构实验报告",
           "due": "周三",
-          "due_at": "2026-12-19T23:37:00",
+          "due_at": "2026-12-19T23:41:25",
           "score": 0.8857
         }
       ],
       "time_unrecognized": false,
-      "resolved_task_id": "t_1437b82c80ea",
-      "created": 1797521820.2607036
+      "resolved_task_id": "t_533a92850eb9",
+      "created": 1797522085.2331
     },
     {
-      "id": "r_cbf4d0d1b5a6",
+      "id": "r_5a7aa0d06473",
       "kind": "reschedule",
       "referent": "实验报告",
       "new_due": "下周三下午三点",
-      "new_due_at": "2026-12-25T23:37:00",
+      "new_due_at": "2026-12-25T23:41:25",
       "quote": "实验报告改到下周三下午三点",
       "session": "111111111111111111111111",
       "state": "dismissed",
       "candidates": [
         {
-          "task_id": "t_1437b82c80ea",
+          "task_id": "t_533a92850eb9",
           "content": "周五前提交算法实验报告",
           "due": "周五",
-          "due_at": "2026-12-21T23:37:00",
+          "due_at": "2026-12-21T23:41:25",
           "score": 0.8857
         },
         {
-          "task_id": "t_25c04fe97727",
+          "task_id": "t_3009e294415e",
           "content": "周三前提交数据结构实验报告",
           "due": "周三",
-          "due_at": "2026-12-19T23:37:00",
+          "due_at": "2026-12-19T23:41:25",
           "score": 0.8286
         }
       ],
       "time_unrecognized": false,
       "resolved_task_id": null,
-      "created": 1797521820.261597
+      "created": 1797522085.234154
     },
     {
-      "id": "r_b9775b5a9587",
+      "id": "r_6cc248497152",
       "kind": "reschedule",
       "referent": "实验报告",
       "new_due": "下周五上午十点",
-      "new_due_at": "2026-12-27T23:37:00",
+      "new_due_at": "2026-12-27T23:41:25",
       "quote": "实验报告改到下周五上午十点",
       "session": "111111111111111111111111",
       "state": "needs_choice",
       "candidates": [
         {
-          "task_id": "t_1437b82c80ea",
+          "task_id": "t_533a92850eb9",
           "content": "周五前提交算法实验报告",
           "due": "周五",
-          "due_at": "2026-12-21T23:37:00",
+          "due_at": "2026-12-21T23:41:25",
           "score": 0.8286
         },
         {
-          "task_id": "t_25c04fe97727",
+          "task_id": "t_3009e294415e",
           "content": "周三前提交数据结构实验报告",
           "due": "周三",
-          "due_at": "2026-12-19T23:37:00",
+          "due_at": "2026-12-19T23:41:25",
           "score": 0.8
         }
       ],
       "time_unrecognized": false,
       "resolved_task_id": null,
-      "created": 1797521820.2625203
+      "created": 1797522085.2353299
     }
   ]
 }
