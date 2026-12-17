@@ -576,6 +576,26 @@ void remind_ring_done(int index) {
     }
 }
 
+void remind_ring_retry(int index) {
+    char task_id[TODO_ID_LEN] = {0};
+    int version = 0;
+    remind_lock();
+    if (index >= 0 && (unsigned)index < store.reminder_count) {
+        todo_reminder_t *r = &store.reminder[index];
+        // 没听到声音：回到待响状态，不写 rung、不 note_version、不 ACK。
+        r->pending_ring = true;
+        r->rung = false;
+        snprintf(task_id, sizeof(task_id), "%s", r->task_id);
+        version = r->due_version;
+    }
+    store.ringing = -1;
+    remind_unlock();
+    if (task_id[0]) {
+        ESP_LOGW(TAG, "REMINDER_RETRY task=%s due_version=%d reason=chime_failed", task_id,
+                 version);
+    }
+}
+
 bool remind_ringing(void) {
     bool ringing;
     remind_lock();

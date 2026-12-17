@@ -23,6 +23,8 @@ static frame_assembler_t assembler;  // 缺口补静音状态；跨会话轮转�
 
 uint32_t probe_gap_frames(void) { return assembler.gap_frames; }
 uint32_t probe_gap_events(void) { return assembler.gap_events; }
+uint32_t probe_skip_frames(void) { return assembler.skip_frames; }
+uint32_t probe_skip_events(void) { return assembler.skip_events; }
 void probe_gap_reset(void) { frame_assembler_init(&assembler, 0); }
 
 static bool send_bytes(esp_http_client_handle_t client, const char *data, int length) {
@@ -254,6 +256,14 @@ static void upload_session(void) {
             if (take == FA_NONE) {
                 if (atomic_load(&probe_session.capture_done)) break;
                 vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            if (take == FA_SKIP) {
+                // 缺口超过上限：不补静音，直接对齐到环头。WAV 会短一段。
+                ESP_LOGW(TAG, "GAP_SKIP from=%u frames=%u total_skip_frames=%u "
+                         "total_skip_events=%u",
+                         assembler.last_skip_from, assembler.last_skip_frames,
+                         assembler.skip_frames, assembler.skip_events);
                 continue;
             }
             if (take == FA_SILENCE) {

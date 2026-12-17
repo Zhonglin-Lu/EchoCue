@@ -110,6 +110,9 @@ static TaskHandle_t chime_task_handle;
 static atomic_bool chime_busy;
 static atomic_bool chime_stop;
 static atomic_bool chime_playing;  // 只有真正出声时才允许按键打断
+// 提示音失败后的重试间隔：避免 codec 持续失败时热循环刷屏/耗电。
+enum { CHIME_RETRY_DELAY_US = 30 * 1000 * 1000 };
+static int64_t chime_retry_at_us;
 
 bool probe_wifi_ok(void) { return atomic_load(&wifi_ready); }
 bool probe_recording(void) { return active; }
@@ -345,53 +348,66 @@ static int16_t chime_sample(unsigned n) {
     return (int16_t)(sin(phase) * 11469.0 * (double)envelope / 1000.0);
 }
 
-static void play_chime(void) {
+static bool play_chime(void) {
     esp_err_t err = bsp_audio_init();
     if (err == ESP_OK) err = bsp_audio_wake();
     if (err == ESP_OK) err = bsp_audio_set_format(SAMPLE_RATE, 16, 1);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "CHIME_CODEC %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "CHIME_FAIL reason=codec err=%s", esp_err_to_name(err));
         bsp_audio_sleep();
-        return;
+        return false;
     }
     bsp_audio_set_volume(70);
     static int16_t chunk[CHIME_CHUNK_SAMPLES];
     unsigned played = 0;
+    bool ok = true;
     for (unsigned n = 0; n < CHIME_TOTAL_SAMPLES && !atomic_load(&chime_stop);
          n += CHIME_CHUNK_SAMPLES) {
         unsigned count = CHIME_TOTAL_SAMPLES - n;
         if (count > CHIME_CHUNK_SAMPLES) count = CHIME_CHUNK_SAMPLES;
         for (unsigned i = 0; i < count; ++i) chunk[i] = chime_sample(n + i);
-        if (bsp_audio_write(chunk, count * sizeof(int16_t)) != ESP_OK) {
-            ESP_LOGE(TAG, "CHIME_WRITE_FAIL at=%u", n);
+        esp_err_t write_error = bsp_audio_write(chunk, count * sizeof(int16_t));
+        if (write_error != ESP_OK) {
+            ESP_LOGE(TAG, "CHIME_FAIL reason=write at=%u err=%s", n,
+                     esp_err_to_name(write_error));
+            ok = false;
             break;
         }
         played += count;
     }
-    ESP_LOGI(TAG, "CHIME_DONE samples=%u stopped=%u heap=%u", played,
-             (unsigned)atomic_load(&chime_stop), (unsigned)esp_get_free_heap_size());
+    if (ok) {
+        ESP_LOGI(TAG, "CHIME_DONE samples=%u stopped=%u heap=%u", played,
+                 (unsigned)atomic_load(&chime_stop), (unsigned)esp_get_free_heap_size());
+    }
     bsp_audio_sleep();
+    return ok;
 }
 
 static void chime_task(void *arg) {
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        // 常开录音中到点：屏幕先提示，提示音等录音结束再响（at-most-once）。
+        // 常开录音中到点：屏幕先提示，提示音等录音结束再响。
         if (probe_logic_defer_chime(probe_recording())) {
             ESP_LOGI(TAG, "REMINDER_DEFERRED reason=recording");
             while (probe_recording()) vTaskDelay(pdMS_TO_TICKS(200));
         }
-        if (audio_mutex) xSemaphoreTake(audio_mutex, portMAX_DELAY);
-        atomic_store(&chime_playing, true);
-        play_chime();
-        atomic_store(&chime_playing, false);
-        if (audio_mutex) xSemaphoreGive(audio_mutex);
-        atomic_store(&chime_busy, false);
         remind_lock();
         int index = remind_store()->ringing;
         remind_unlock();
-        remind_ring_done(index);
+        if (audio_mutex) xSemaphoreTake(audio_mutex, portMAX_DELAY);
+        atomic_store(&chime_playing, true);
+        bool ok = play_chime();
+        atomic_store(&chime_playing, false);
+        if (audio_mutex) xSemaphoreGive(audio_mutex);
+        atomic_store(&chime_busy, false);
+        if (ok) {
+            remind_ring_done(index);
+        } else {
+            // 没听到声音就不算已响：保留 pending，30 s 后重试；不 ACK。
+            chime_retry_at_us = esp_timer_get_time() + CHIME_RETRY_DELAY_US;
+            remind_ring_retry(index);
+        }
     }
 }
 
@@ -402,7 +418,8 @@ static void serial_status(const char *kind) {
     probe_session_id(id, sizeof(id));
     ESP_LOGI(TAG, "%s id=%s wifi=%u pga=%u alc=%u frames=%u slices=%u peak=%u rms_1s=%u "
              "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u ring_overwrites=%u "
-             "gap_frames=%u gap_events=%u ring_high=%u rotations=%u session_aborts=%u "
+             "gap_frames=%u gap_events=%u skip_frames=%u skip_events=%u ring_high=%u "
+             "rotations=%u session_aborts=%u "
              "timing=%u heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
              kind, id, atomic_load(&wifi_ready), gain_db, alc_enabled,
              atomic_load(&probe_session.captured), atomic_load(&probe_session.uploaded),
@@ -410,7 +427,8 @@ static void serial_status(const char *kind) {
              atomic_load(&probe_session.clipped), atomic_load(&probe_session.full_scale),
              atomic_load(&probe_session.overruns), atomic_load(&probe_session.read_errors),
              atomic_load(&probe_session.ring_overwrites),
-             probe_gap_frames(), probe_gap_events(), queue_high,
+             probe_gap_frames(), probe_gap_events(), probe_skip_frames(), probe_skip_events(),
+             queue_high,
              atomic_load(&probe_session.session_rotations),
              atomic_load(&probe_session.session_aborts),
              (unsigned)probe_timing_enabled(),
@@ -467,11 +485,17 @@ static void begin_session(unsigned seconds, bool continuous) {
 }
 
 static void wake_screen(void) {
+    bool dim = atomic_load(&continuous_mode) && atomic_load(&active);
     wake_until_us = esp_timer_get_time() + 10000000;
     if (!screen_on) {
-        bsp_display_backlight(60);
+        bsp_display_backlight(dim ? 20 : 60);
         screen_on = true;
+    } else if (dim && !cont_screen_lit) {
+        bsp_display_backlight(20);
+    } else if (!dim && cont_screen_lit) {
+        bsp_display_backlight(60);
     }
+    cont_screen_lit = dim;
 }
 
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *user) {
@@ -1126,7 +1150,7 @@ void app_main(void) {
         check_pending();
         // 普通录音中不响铃；常开录音允许到点提醒进入 ringing（屏幕提示，提示音延后）。
         if (!atomic_load(&chime_busy) && (!active || continuous_mode) &&
-            remind_next_ring() >= 0) {
+            esp_timer_get_time() >= chime_retry_at_us && remind_next_ring() >= 0) {
             atomic_store(&chime_stop, false);
             atomic_store(&chime_busy, true);
             xTaskNotifyGive(chime_task_handle);
@@ -1154,8 +1178,11 @@ void app_main(void) {
         }
         // 常开录音期间屏幕低亮度常亮，保证“常开录音中/提醒”一直可见。
         if (continuous_mode && active) {
-            if (!screen_on) screen_on = true;
-            if (!cont_screen_lit) {
+            if (!screen_on) {
+                bsp_display_backlight(20);
+                screen_on = true;
+                cont_screen_lit = true;
+            } else if (!cont_screen_lit) {
                 bsp_display_backlight(20);
                 cont_screen_lit = true;
             }

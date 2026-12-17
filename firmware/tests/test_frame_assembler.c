@@ -112,6 +112,7 @@ static void test_middle_drop_ten(void) {
 static void test_whole_slice_lost(void) {
     harness_t h;
     h_init(&h, 500, 0);
+    frame_assembler_set_max_gap(&h.fa, 0);  // 本用例验证“不限制时仍可整片补静音”
     h_produce(&h, 0, 1000);  // 容量 500，最终保留 500..999，前 500 帧全被覆盖
 
     assert(ring_buffer_overwrites(&h.rb) == 500);
@@ -185,6 +186,68 @@ static void test_sequence_wrap(void) {
     assert(!frame_assembler_pending(&fa, 1));
 }
 
+// 缺口上限：不超过阈值时照旧补静音。
+static void test_gap_below_cap_fills(void) {
+    harness_t h;
+    h_init(&h, 4, 0);
+    frame_assembler_set_max_gap(&h.fa, 10);
+    h_produce(&h, 10, 14);  // 环里只有 10..13；0..9 已丢
+
+    for (int i = 0; i < 10; ++i) assert(h_take(&h) == FA_SILENCE);
+    for (int i = 0; i < 4; ++i) assert(h_take(&h) == FA_REAL);
+
+    assert(h.fa.gap_frames == 10);
+    assert(h.fa.gap_events == 1);
+    assert(h.fa.skip_frames == 0);
+    assert(h.fa.skip_events == 0);
+    assert(h.fa.next_seq == 14);
+    h_free(&h);
+}
+
+// 缺口超过阈值：跳段，不补静音；后续真实帧仍然可用、不被覆盖。
+static void test_gap_above_cap_skips(void) {
+    harness_t h;
+    h_init(&h, 4, 0);
+    frame_assembler_set_max_gap(&h.fa, 10);
+    h_produce(&h, 11, 15);  // 环里 11..14；0..10 已丢，缺口 11 > 10
+
+    assert(h_take(&h) == FA_SKIP);
+    assert(h.fa.last_skip_from == 0);
+    assert(h.fa.last_skip_frames == 11);
+    assert(h.fa.skip_frames == 11);
+    assert(h.fa.skip_events == 1);
+    assert(h.fa.gap_frames == 0);
+    assert(h.fa.next_seq == 11);
+
+    // 跳段后 11..14 仍是真实帧，没有被静音或覆盖。
+    for (int i = 0; i < 4; ++i) assert(h_take(&h) == FA_REAL);
+    assert(h.fa.next_seq == 15);
+    assert(h.fa.gap_frames == 0);
+    assert(h.fa.skip_events == 1);
+    h_free(&h);
+}
+
+// 环已空、produced 已跑远：同样按上限跳段，不逐帧发静音。
+static void test_gap_above_cap_when_empty(void) {
+    frame_assembler_t fa;
+    frame_assembler_init(&fa, 0);
+    frame_assembler_set_max_gap(&fa, 10);
+
+    assert(frame_assembler_next(&fa, false, 0, 11) == FA_SKIP);
+    assert(fa.next_seq == 11);
+    assert(fa.skip_frames == 11);
+    assert(fa.skip_events == 1);
+    assert(frame_assembler_next(&fa, false, 0, 11) == FA_NONE);
+}
+
+// 默认阈值就是 150 帧（3 s @ 50 fps），待产品确认。
+static void test_default_cap(void) {
+    frame_assembler_t fa;
+    frame_assembler_init(&fa, 0);
+    assert(FRAME_ASSEMBLER_DEFAULT_MAX_GAP == 150);
+    assert(fa.max_gap_frames == 150);
+}
+
 int main(void) {
     test_wait_when_empty();
     test_middle_drop_one();
@@ -192,6 +255,10 @@ int main(void) {
     test_whole_slice_lost();
     test_two_separate_gaps();
     test_sequence_wrap();
+    test_gap_below_cap_fills();
+    test_gap_above_cap_skips();
+    test_gap_above_cap_when_empty();
+    test_default_cap();
     printf("test_frame_assembler: OK\n");
     return 0;
 }

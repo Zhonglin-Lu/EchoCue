@@ -113,6 +113,8 @@ void remind_log_counts(void);
 int remind_next_ring(void);
 // 响铃结束（自然结束或被按键打断）后调用：标记已响并排队 ack_reminder。
 void remind_ring_done(int index);
+// 提示音失败：保留待响、不 ACK；由调用方在退避后重新触发。
+void remind_ring_retry(int index);
 // 当前是否正在响铃（任意按键停止用）。
 bool remind_ringing(void);
 
