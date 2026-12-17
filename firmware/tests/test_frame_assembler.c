@@ -161,12 +161,37 @@ static void test_two_separate_gaps(void) {
     h_free(&h);
 }
 
+// 序号回绕：0xFFFFFFFF → 0 时，`next < produced` 会失效，必须按有符号差值判断。
+static void test_sequence_wrap(void) {
+    // 1) 最后一帧 0xFFFFFFFF 丢失，produced 已回绕到 0：应补 1 帧静音。
+    frame_assembler_t fa;
+    frame_assembler_init(&fa, 0xFFFFFFFFu);
+    assert(frame_assembler_pending(&fa, 0));
+    assert(frame_assembler_next(&fa, false, 0, 0) == FA_SILENCE);
+    assert(fa.next_seq == 0 && fa.gap_frames == 1 && fa.gap_events == 1);
+    // 回绕后的 seq 0 在环头，应作为真实帧输出。
+    assert(frame_assembler_next(&fa, true, 0, 1) == FA_REAL);
+    assert(fa.next_seq == 1);
+    assert(!frame_assembler_pending(&fa, 1));
+
+    // 2) 跨回绕连续丢 3 帧：0xFFFFFFFE、0xFFFFFFFF、0。
+    frame_assembler_init(&fa, 0xFFFFFFFEu);
+    assert(frame_assembler_next(&fa, false, 0, 1) == FA_SILENCE);
+    assert(frame_assembler_next(&fa, false, 0, 1) == FA_SILENCE);
+    assert(frame_assembler_next(&fa, false, 0, 1) == FA_SILENCE);
+    assert(fa.next_seq == 1);
+    assert(fa.gap_frames == 3);
+    assert(fa.gap_events == 1);
+    assert(!frame_assembler_pending(&fa, 1));
+}
+
 int main(void) {
     test_wait_when_empty();
     test_middle_drop_one();
     test_middle_drop_ten();
     test_whole_slice_lost();
     test_two_separate_gaps();
+    test_sequence_wrap();
     printf("test_frame_assembler: OK\n");
     return 0;
 }

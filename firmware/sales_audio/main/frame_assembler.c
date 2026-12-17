@@ -1,5 +1,11 @@
 #include "frame_assembler.h"
 
+// 序号比较按有符号差值做，允许 32 位回绕（0xFFFFFFFF → 0）。
+// 假设滞后不超过 2^31 帧（50 fps 下约 497 天），常开会话远达不到。
+static bool seq_after(uint32_t a, uint32_t b) {
+    return (int32_t)(a - b) > 0;
+}
+
 void frame_assembler_init(frame_assembler_t *fa, uint32_t start_seq) {
     if (!fa) return;
     fa->next_seq = start_seq;
@@ -24,7 +30,7 @@ fa_result_t frame_assembler_next(frame_assembler_t *fa, bool has_frame,
         return FA_REAL;
     }
 
-    if (fa->next_seq < produced) {
+    if (seq_after(produced, fa->next_seq)) {
         if (!fa->in_gap) {
             fa->in_gap = true;
             fa->gap_events++;
@@ -38,5 +44,5 @@ fa_result_t frame_assembler_next(frame_assembler_t *fa, bool has_frame,
 }
 
 bool frame_assembler_pending(const frame_assembler_t *fa, uint32_t produced) {
-    return fa && fa->next_seq < produced;
+    return fa && seq_after(produced, fa->next_seq);
 }

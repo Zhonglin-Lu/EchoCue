@@ -46,7 +46,7 @@ char probe_device[13];
 
 static atomic_bool wifi_ready;
 static bool wifi_started;
-static bool active;
+static atomic_bool active;        // 主循环写，采集/响铃/轮询任务读
 static bool have_result;
 static unsigned gain_db = 18;
 static bool alc_enabled = true;
@@ -64,7 +64,7 @@ static audio_frame_t s_ring_slots[RING_FRAMES];
 static uint32_t s_ring_seqs[RING_FRAMES];
 static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_id_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool continuous_mode;   // 串口 cont 1 打开，默认关闭
+static atomic_bool continuous_mode;   // 串口 cont 1 打开，默认关闭；轮询任务会读
 static atomic_bool timing_enabled;  // 串口 timing 1 打开，默认关闭
 
 typedef struct {
