@@ -1,0 +1,15 @@
+{
+  "device": "b8fe02a2f913",
+  "session": "4530e1726a9ff97dd98b5ddd",
+  "wav": "4530e1726a9ff97dd98b5ddd.wav",
+  "frames": 1500,
+  "seconds": 30.0,
+  "slices": 3,
+  "status": "done",
+  "attempts": 0,
+  "created": 1797537391.4806395,
+  "started": 1797537391.8500516,
+  "retries": 0,
+  "audio_sha256": "e04200041110851755bc830c567a5c10b6cb12f846f15c653a76af6c3d352137",
+  "finished": 1797537391.8524516
+}

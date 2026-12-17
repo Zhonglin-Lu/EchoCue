@@ -1,0 +1,12 @@
+{
+  "text": "",
+  "segments": [],
+  "model": "stub",
+  "device": "9724aa163872",
+  "session": "f9ff7802e915911c29475eb7",
+  "wav": "f9ff7802e915911c29475eb7.wav",
+  "seconds": 10.0,
+  "audio_sha256": "dfe7d6f97148054a06a33a5ad7b90dea7f6d8496f7ebaf6407b2472c56d2b196",
+  "backend": "stub",
+  "elapsed": 0.0
+}
