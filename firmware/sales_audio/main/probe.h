@@ -99,3 +99,6 @@ bool probe_wifi_ok(void);
 bool probe_recording(void);
 // 常开模式（cont 1）且正在采集。普通录音返回 false。
 bool probe_recording_continuous(void);
+// 网络计时诊断（串口 timing 1 打开，默认关闭）。关闭时上传路径只多一次 atomic_load。
+bool probe_timing_enabled(void);
+void probe_timing_set(bool on);

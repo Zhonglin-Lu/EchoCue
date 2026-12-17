@@ -65,6 +65,7 @@ static uint32_t s_ring_seqs[RING_FRAMES];
 static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_id_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool continuous_mode;   // 串口 cont 1 打开，默认关闭
+static atomic_bool timing_enabled;  // 串口 timing 1 打开，默认关闭
 
 typedef struct {
     bsp_btn_t button;
@@ -113,6 +114,8 @@ static atomic_bool chime_playing;  // 只有真正出声时才允许按键打断
 bool probe_wifi_ok(void) { return atomic_load(&wifi_ready); }
 bool probe_recording(void) { return active; }
 bool probe_recording_continuous(void) { return active && continuous_mode; }
+bool probe_timing_enabled(void) { return atomic_load(&timing_enabled); }
+void probe_timing_set(bool on) { atomic_store(&timing_enabled, on); }
 
 // ---- 环形缓冲 / 会话 id 的临界区封装 ----
 // ESP32-C3 是单核，但采集与上传两个任务会互相抢占；640 B 的 memcpy 必须
@@ -400,7 +403,7 @@ static void serial_status(const char *kind) {
     ESP_LOGI(TAG, "%s id=%s wifi=%u pga=%u alc=%u frames=%u slices=%u peak=%u rms_1s=%u "
              "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u ring_overwrites=%u "
              "gap_frames=%u gap_events=%u ring_high=%u rotations=%u session_aborts=%u "
-             "heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
+             "timing=%u heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
              kind, id, atomic_load(&wifi_ready), gain_db, alc_enabled,
              atomic_load(&probe_session.captured), atomic_load(&probe_session.uploaded),
              atomic_load(&probe_session.peak), atomic_load(&probe_session.rms),
@@ -410,6 +413,7 @@ static void serial_status(const char *kind) {
              probe_gap_frames(), probe_gap_events(), queue_high,
              atomic_load(&probe_session.session_rotations),
              atomic_load(&probe_session.session_aborts),
+             (unsigned)probe_timing_enabled(),
              heap, min_free, largest, min_largest,
              show_battery, show_mv, errors[atomic_load(&probe_session.error)]);
 }
@@ -954,7 +958,7 @@ static void load_config(void) {
 }
 
 static void command(const char *line) {
-    unsigned seconds, gain, alc, button_id, event_id, cont;
+    unsigned seconds, gain, alc, button_id, event_id, cont, timing;
     char extra;
     if (!strcmp(line, "status")) {
         serial_status("STATUS");
@@ -1021,6 +1025,9 @@ static void command(const char *line) {
             // 只停常开会话；record 命令起的普通录音不受影响。
             if (active && probe_session.continuous) atomic_store(&probe_session.stop, true);
         }
+    } else if (sscanf(line, "timing %u%c", &timing, &extra) == 1 && timing <= 1) {
+        probe_timing_set(timing != 0);
+        ESP_LOGI(TAG, "TIMING %s", timing ? "on" : "off");
     } else if (!active && sscanf(line, "gain %u %u%c", &gain, &alc, &extra) == 2 &&
                gain <= 42 && gain % 6 == 0 && alc <= 1) {
         gain_db = gain;
@@ -1041,8 +1048,9 @@ static void command(const char *line) {
             ESP_LOGE(TAG, "SETUP_ERROR");
         }
     } else {
-        ESP_LOGW(TAG, "Commands: status | record 1..1800 | cont 0/1 | stop | gain 0..42 (step 6) 0/1 | "
-                 "setup | poll | pollstatus | btn | btnsim <btn> <ev> | shot | inject <json>");
+        ESP_LOGW(TAG, "Commands: status | record 1..1800 | cont 0/1 | stop | timing 0/1 | "
+                 "gain 0..42 (step 6) 0/1 | setup | poll | pollstatus | btn | "
+                 "btnsim <btn> <ev> | shot | inject <json>");
     }
 }
 

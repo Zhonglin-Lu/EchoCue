@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "session_rotation.h"
 #include "retry_logic.h"
+#include "transfer_timing.h"
 
 static const char *TAG = "audio_upload";
 
@@ -244,6 +245,10 @@ static void upload_session(void) {
         unsigned in_slice = 0;
         unsigned slice_gap = 0;
         bool write_ok = true;
+        // 计时诊断默认关闭；关闭时每片只多一次 atomic_load，每帧一个可预测分支。
+        bool timing = probe_timing_enabled();
+        transfer_timing_t timing_state = {0};
+        if (timing) transfer_timing_reset(&timing_state);
         while (in_slice < FRAMES_PER_SLICE) {
             fa_result_t take = probe_ring_take(&assembler, &frame);
             if (take == FA_NONE) {
@@ -256,10 +261,13 @@ static void upload_session(void) {
                 memset(&frame, 0, sizeof(frame));
                 ++slice_gap;
             }
+            int64_t send_started_us = 0;
+            if (timing) send_started_us = esp_timer_get_time();
             if (!send_frame(client, &frame)) {
                 write_ok = false;
                 break;
             }
+            if (timing) transfer_timing_frame(&timing_state, send_started_us, esp_timer_get_time());
             ++in_slice;
         }
 
@@ -303,8 +311,17 @@ static void upload_session(void) {
             continue;
         }
 
-        ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u gap_frames=%u ms=%u", sequence, in_slice,
-                 slice_gap, (unsigned)((esp_timer_get_time() - slice_started_us) / 1000));
+        if (timing) {
+            ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u gap_frames=%u ms=%u timing=on "
+                     "frame_max_ms=%u silence_max_ms=%u",
+                     sequence, in_slice, slice_gap,
+                     (unsigned)((esp_timer_get_time() - slice_started_us) / 1000),
+                     (unsigned)(timing_state.max_frame_us / 1000),
+                     (unsigned)(timing_state.max_gap_us / 1000));
+        } else {
+            ESP_LOGI(TAG, "SLICE_DONE slice=%u frames=%u gap_frames=%u ms=%u", sequence, in_slice,
+                     slice_gap, (unsigned)((esp_timer_get_time() - slice_started_us) / 1000));
+        }
 
         if (!session_turn_commit(&turn, in_slice)) {
             // 理论上被 must_rotate 挡住；真出现说明计数错乱，保守放弃会话。
