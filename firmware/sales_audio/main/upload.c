@@ -84,10 +84,11 @@ static bool open_slice(esp_http_client_handle_t client, unsigned seq) {
 // 只有常开录音才按 5 分钟轮转；普通 record 1..1800 保持单会话 180 片。
 // 需要调试“所有会话都轮转”时，把 SESSION_ROTATE_CONTINUOUS_ONLY 编成 0。
 static bool rotation_enabled(void) {
+    bool feature = probe_feature_enabled(FEATURE_ROTATION);
 #if SESSION_ROTATE_CONTINUOUS_ONLY
-    return probe_session.continuous;
+    return feature && probe_session.continuous;
 #else
-    return true;
+    return feature;
 #endif
 }
 
@@ -172,19 +173,34 @@ static void upload_session(void) {
         if (pending == 0 && atomic_load(&probe_session.capture_done) &&
             !frame_assembler_pending(&assembler, produced)) break;
 
-        // 5 分钟边界：先把当前会话 finish 掉，再换新 id；线上协议不变。
-        if (session_turn_must_rotate(&turn, FRAMES_PER_SLICE)) {
-            if (!finish_session()) {
-                atomic_fetch_add(&probe_session.session_aborts, 1);
-                ESP_LOGW(TAG, "SESSION_ABORT reason=boundary_finish_failed");
-                retry_giveup_t giveup = retry_giveup(
-                    RETRY_STAGE_FINISH, RETRY_ERR_IO, probe_session.continuous, true,
-                    false, true);
-                if (giveup != RETRY_GIVEUP_ABORT_CONTINUE) break;
+        // 轮转开关在运行时生效：关闭后不轮转，改用 180 片/30 分钟硬上限。
+        bool rotate = rotation_enabled();
+        if (rotate) {
+            if (turn.limit == 0) turn.limit = SESSION_FRAMES;
+            // 5 分钟边界：先把当前会话 finish 掉，再换新 id；线上协议不变。
+            if (session_turn_must_rotate(&turn, FRAMES_PER_SLICE)) {
+                if (!finish_session()) {
+                    atomic_fetch_add(&probe_session.session_aborts, 1);
+                    ESP_LOGW(TAG, "SESSION_ABORT reason=boundary_finish_failed");
+                    retry_giveup_t giveup = retry_giveup(
+                        RETRY_STAGE_FINISH, RETRY_ERR_IO, probe_session.continuous, true,
+                        false, true);
+                    if (giveup != RETRY_GIVEUP_ABORT_CONTINUE) break;
+                }
+                probe_rotate_session("boundary");
+                start_new_session();
+                continue;
             }
-            probe_rotate_session("boundary");
-            start_new_session();
-            continue;
+        } else {
+            turn.limit = 0;  // 关闭轮转后 session_turn_commit 不再受 5 分钟限制
+            if (turn.used >= (uint32_t)MAX_SECONDS * FRAMES_PER_SECOND) {
+                // 只允许一个 session、最多 180 片：到上限就停止采集并正常封口。
+                ESP_LOGW(TAG, "SESSION_CAP slices=%u frames=%u reason=rotation_off", sequence,
+                         turn.used);
+                atomic_store(&probe_session.stop, true);
+                atomic_store(&probe_session.capture_done, true);
+                break;
+            }
         }
 
         // 环里暂时没帧、但还有缺口要补时，仍要开片把静音发出去。

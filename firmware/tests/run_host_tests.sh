@@ -18,6 +18,7 @@ $CC $CFLAGS test_session_rotation.c ../sales_audio/main/session_rotation.c -o bu
 $CC $CFLAGS test_probe_logic.c ../sales_audio/main/probe_logic.c -o build/test_probe_logic
 $CC $CFLAGS test_retry_logic.c ../sales_audio/main/retry_logic.c -o build/test_retry_logic
 $CC $CFLAGS test_transfer_timing.c ../sales_audio/main/transfer_timing.c -o build/test_transfer_timing
+$CC $CFLAGS test_feature_flags.c ../sales_audio/main/feature_flags.c -o build/test_feature_flags
 $CC $CFLAGS sim_ring_drops.c ../sales_audio/main/ring_buffer.c -o build/sim_ring_drops
 
 ./build/test_ring_buffer
@@ -26,5 +27,6 @@ $CC $CFLAGS sim_ring_drops.c ../sales_audio/main/ring_buffer.c -o build/sim_ring
 ./build/test_probe_logic
 ./build/test_retry_logic
 ./build/test_transfer_timing
+./build/test_feature_flags
 ./build/sim_ring_drops
 echo "host tests: all passed"

@@ -248,8 +248,14 @@ static void do_poll(void) {
         ESP_LOGW(TAG, "POLL_SKIP wifi not ready");
         return;
     }
-    // 普通录音仍跳过轮询；常开录音必须继续每 5 秒轮询，采集不中断。
-    if (!probe_logic_poll_allowed(probe_recording(), probe_recording_continuous())) {
+    // 普通录音仍跳过轮询；常开录音默认继续每 5 秒轮询，采集不中断。
+    // 软回退开关 poll_rec=0 时，常开录音也回到“录音时不轮询”。
+    bool recording = probe_recording();
+    if (recording && !probe_feature_enabled(FEATURE_POLL_WHILE_RECORDING)) {
+        ESP_LOGW(TAG, "POLL_SKIP recording in progress reason=poll_rec_off");
+        return;
+    }
+    if (!probe_logic_poll_allowed(recording, probe_recording_continuous())) {
         ESP_LOGW(TAG, "POLL_SKIP recording in progress");
         return;
     }

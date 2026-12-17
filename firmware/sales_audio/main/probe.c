@@ -66,6 +66,8 @@ static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE s_id_lock = portMUX_INITIALIZER_UNLOCKED;
 static atomic_bool continuous_mode;   // 串口 cont 1 打开，默认关闭；轮询任务会读
 static atomic_bool timing_enabled;  // 串口 timing 1 打开，默认关闭
+// 软回退开关：默认全开 = 当前行为；串口 feat <name> 0 可逐项退回 12/16 基线。
+static atomic_uint features = FEATURE_ALL_MASK;
 
 typedef struct {
     bsp_btn_t button;
@@ -120,6 +122,26 @@ bool probe_recording_continuous(void) { return active && continuous_mode; }
 bool probe_timing_enabled(void) { return atomic_load(&timing_enabled); }
 void probe_timing_set(bool on) { atomic_store(&timing_enabled, on); }
 
+unsigned probe_features(void) { return atomic_load(&features); }
+bool probe_feature_enabled(unsigned flag) {
+    return feature_flag_get(probe_features(), flag);
+}
+
+bool probe_feature_set(unsigned flag, bool on) {
+    if (!feature_flag_known(flag)) {
+        ESP_LOGE(TAG, "FEATURE_UNKNOWN flag=0x%X", flag);
+        return false;
+    }
+    unsigned old = probe_features();
+    unsigned next = feature_mask_apply(old, flag, on);
+    atomic_store(&features, next);
+    ESP_LOGI(TAG, "FEATURE_SET name=%s value=%u mask=0x%X", feature_flag_name(flag),
+             on ? 1u : 0u, next);
+    // 关闭提示音失败重试时，解除已排队的 30 s 退避，让待响提醒立刻走旧语义。
+    if (flag == FEATURE_CHIME_RETRY && !on) chime_retry_at_us = 0;
+    return true;
+}
+
 // ---- 环形缓冲 / 会话 id 的临界区封装 ----
 // ESP32-C3 是单核，但采集与上传两个任务会互相抢占；640 B 的 memcpy 必须
 // 在临界区里完成，否则消费者可能读到写了一半的槽位。
@@ -132,14 +154,37 @@ bool probe_ring_push(uint32_t seq, const audio_frame_t *frame) {
 }
 
 fa_result_t probe_ring_take(frame_assembler_t *assembler, audio_frame_t *frame) {
+    // 跳段开关关闭时等价 MAX_GAP=0：缺口再大也只补静音，不跳到环头。
+    unsigned max_gap = probe_feature_enabled(FEATURE_GAP_SKIP)
+                           ? (unsigned)FRAME_ASSEMBLER_DEFAULT_MAX_GAP
+                           : 0u;
+    bool keep_large_gap = false;
+    uint32_t kept_gap = 0;
     portENTER_CRITICAL(&s_ring_lock);
     ring_buffer_t *rb = &probe_session.frames;
     bool has = rb->count > 0;
     uint32_t head = 0;
     if (has) ring_buffer_peek_seq(rb, &head);
+    // 关闭跳段时，在新缺口起点记一次“大缺口仍补静音”，临界区外再打印。
+    if (max_gap == 0 && !assembler->in_gap) {
+        uint32_t gap = 0;
+        if (has && (int32_t)(head - assembler->next_seq) > 0) {
+            gap = head - assembler->next_seq;
+        } else if (!has && (int32_t)(rb->produced - assembler->next_seq) > 0) {
+            gap = rb->produced - assembler->next_seq;
+        }
+        if (gap > (uint32_t)FRAME_ASSEMBLER_DEFAULT_MAX_GAP) {
+            keep_large_gap = true;
+            kept_gap = gap;
+        }
+    }
+    frame_assembler_set_max_gap(assembler, max_gap);
     fa_result_t result = frame_assembler_next(assembler, has, head, rb->produced);
     if (result == FA_REAL) ring_buffer_pop(rb, frame);
     portEXIT_CRITICAL(&s_ring_lock);
+    if (keep_large_gap && result == FA_SILENCE) {
+        ESP_LOGW(TAG, "GAP_KEEP frames=%u max_gap=0 reason=gap_skip_off", kept_gap);
+    }
     return result;
 }
 
@@ -401,7 +446,11 @@ static void chime_task(void *arg) {
         atomic_store(&chime_playing, false);
         if (audio_mutex) xSemaphoreGive(audio_mutex);
         atomic_store(&chime_busy, false);
-        if (ok) {
+        if (ok || !probe_feature_enabled(FEATURE_CHIME_RETRY)) {
+            // 软回退 chime_retry=0：播放失败也按 12/16 旧语义标已响并 ACK。
+            if (!ok) {
+                ESP_LOGW(TAG, "CHIME_ACK_ON_FAIL index=%d reason=chime_retry_off", index);
+            }
             remind_ring_done(index);
         } else {
             // 没听到声音就不算已响：保留 pending，30 s 后重试；不 ACK。
@@ -420,7 +469,8 @@ static void serial_status(const char *kind) {
              "near_clip=%u full_scale=%u i2s_overrun=%u read_errors=%u ring_overwrites=%u "
              "gap_frames=%u gap_events=%u skip_frames=%u skip_events=%u ring_high=%u "
              "rotations=%u session_aborts=%u "
-             "timing=%u heap=%u heap_min=%u largest=%u largest_min=%u battery=%d mv=%d error=%s",
+             "timing=%u features=0x%X heap=%u heap_min=%u largest=%u largest_min=%u "
+             "battery=%d mv=%d error=%s",
              kind, id, atomic_load(&wifi_ready), gain_db, alc_enabled,
              atomic_load(&probe_session.captured), atomic_load(&probe_session.uploaded),
              atomic_load(&probe_session.peak), atomic_load(&probe_session.rms),
@@ -431,7 +481,7 @@ static void serial_status(const char *kind) {
              queue_high,
              atomic_load(&probe_session.session_rotations),
              atomic_load(&probe_session.session_aborts),
-             (unsigned)probe_timing_enabled(),
+             (unsigned)probe_timing_enabled(), probe_features(),
              heap, min_free, largest, min_largest,
              show_battery, show_mv, errors[atomic_load(&probe_session.error)]);
 }
@@ -479,13 +529,24 @@ static void begin_session(unsigned seconds, bool continuous) {
     have_result = false;
     esp_wifi_set_ps(WIFI_PS_NONE);
     ESP_LOGI(TAG, "SESSION_START continuous=%u seconds=%u", (unsigned)continuous, seconds);
+    // 本次会话实际生效的软回退开关，便于回退当天对照日志。
+    ESP_LOGI(TAG,
+             "FEATURE_EFFECT rotate=%u gap_skip=%u poll_rec=%u screen_on=%u chime_retry=%u "
+             "mask=0x%X",
+             probe_feature_enabled(FEATURE_ROTATION) ? 1u : 0u,
+             probe_feature_enabled(FEATURE_GAP_SKIP) ? 1u : 0u,
+             probe_feature_enabled(FEATURE_POLL_WHILE_RECORDING) ? 1u : 0u,
+             probe_feature_enabled(FEATURE_SCREEN_ALWAYS_ON) ? 1u : 0u,
+             probe_feature_enabled(FEATURE_CHIME_RETRY) ? 1u : 0u, probe_features());
     serial_status("START");
     xTaskNotifyGive(upload_task_handle);
     xTaskNotifyGive(capture_task_handle);
 }
 
 static void wake_screen(void) {
-    bool dim = atomic_load(&continuous_mode) && atomic_load(&active);
+    // 常亮开关关闭时，常开录音也走普通 10 秒熄屏，不降到 20%。
+    bool dim = probe_feature_enabled(FEATURE_SCREEN_ALWAYS_ON) &&
+               atomic_load(&continuous_mode) && atomic_load(&active);
     wake_until_us = esp_timer_get_time() + 10000000;
     if (!screen_on) {
         bsp_display_backlight(dim ? 20 : 60);
@@ -983,6 +1044,8 @@ static void load_config(void) {
 
 static void command(const char *line) {
     unsigned seconds, gain, alc, button_id, event_id, cont, timing;
+    unsigned feature_value;
+    char feature_name[16];
     char extra;
     if (!strcmp(line, "status")) {
         serial_status("STATUS");
@@ -1035,6 +1098,27 @@ static void command(const char *line) {
         }
     } else if (!strncmp(line, "inject ", 7)) {
         remind_debug_apply(line + 7);
+    } else if (!strcmp(line, "feat")) {
+        unsigned mask = probe_features();
+        ESP_LOGI(TAG, "FEATURES mask=0x%X", mask);
+        for (unsigned i = 0; i < feature_flag_count(); ++i) {
+            unsigned flag = feature_flag_at(i);
+            ESP_LOGI(TAG, "FEATURE name=%s value=%u", feature_flag_name(flag),
+                     feature_flag_get(mask, flag) ? 1u : 0u);
+        }
+    } else if (sscanf(line, "feat %15s %u%c", feature_name, &feature_value, &extra) == 2) {
+        if (feature_value > 1) {
+            ESP_LOGE(TAG, "FEATURE_INVALID name=%s value=%u", feature_name, feature_value);
+        } else if (!strcmp(feature_name, "all")) {
+            for (unsigned i = 0; i < feature_flag_count(); ++i) {
+                probe_feature_set(feature_flag_at(i), feature_value != 0);
+            }
+        } else {
+            unsigned flag = feature_flag_by_name(feature_name);
+            if (!flag || !probe_feature_set(flag, feature_value != 0)) {
+                ESP_LOGE(TAG, "FEATURE_UNKNOWN name=%s", feature_name);
+            }
+        }
     } else if (sscanf(line, "record %u%c", &seconds, &extra) == 1 &&
                seconds && seconds <= MAX_SECONDS) {
         begin_session(seconds, false);
@@ -1073,6 +1157,7 @@ static void command(const char *line) {
         }
     } else {
         ESP_LOGW(TAG, "Commands: status | record 1..1800 | cont 0/1 | stop | timing 0/1 | "
+                 "feat [name 0/1] | "
                  "gain 0..42 (step 6) 0/1 | setup | poll | pollstatus | btn | "
                  "btnsim <btn> <ev> | shot | inject <json>");
     }
@@ -1176,8 +1261,8 @@ void app_main(void) {
             serial_status(active ? "RUN" : "HEARTBEAT");
             last_log = now;
         }
-        // 常开录音期间屏幕低亮度常亮，保证“常开录音中/提醒”一直可见。
-        if (continuous_mode && active) {
+        // 常开录音期间屏幕低亮度常亮；软回退 screen_on=0 时回到 10 秒熄屏。
+        if (continuous_mode && active && probe_feature_enabled(FEATURE_SCREEN_ALWAYS_ON)) {
             if (!screen_on) {
                 bsp_display_backlight(20);
                 screen_on = true;
@@ -1188,7 +1273,9 @@ void app_main(void) {
             }
             wake_until_us = now + 2000000;
         } else if (cont_screen_lit) {
+            // 从常亮切回普通模式：重新给满 10 秒，避免刚关开关就立即熄屏。
             cont_screen_lit = false;
+            wake_until_us = now + 10000000;
             if (screen_on) bsp_display_backlight(60);
         }
         if (screen_on && now >= wake_until_us) {

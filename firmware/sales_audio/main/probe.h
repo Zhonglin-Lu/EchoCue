@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "frame_assembler.h"
+#include "feature_flags.h"
 #include "ring_buffer.h"
 
 enum {
@@ -105,3 +106,10 @@ bool probe_recording_continuous(void);
 // 网络计时诊断（串口 timing 1 打开，默认关闭）。关闭时上传路径只多一次 atomic_load。
 bool probe_timing_enabled(void);
 void probe_timing_set(bool on);
+
+// 软回退特性开关：默认 FEATURE_ALL_MASK（当前行为）。
+// 串口命令 feat 查看；feat <name> 0/1 单独设置。
+unsigned probe_features(void);
+bool probe_feature_enabled(unsigned flag);
+// 未知 flag 返回 false，状态不变。
+bool probe_feature_set(unsigned flag, bool on);
