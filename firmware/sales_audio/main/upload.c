@@ -8,12 +8,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "session_rotation.h"
+#include "retry_logic.h"
 
 static const char *TAG = "audio_upload";
 
-// 每片在首次失败后再重试 3 次，退避 200/500/1000 ms。日志格式固定，便于 grep：
+// 重试/退避/放弃决策在 retry_logic.c；日志格式固定，便于 grep：
 //   RETRY slice=<seq> attempt=<1..3> backoff_ms=<200|500|1000> stage=<open|finish>
-static const unsigned RETRY_BACKOFF_MS[UPLOAD_RETRY_ATTEMPTS] = {200, 500, 1000};
+_Static_assert(RETRY_LOGIC_MAX_ATTEMPTS == UPLOAD_RETRY_ATTEMPTS, "retry attempts drift");
 
 static session_turn_t turn;   // 当前上传会话的帧计数与 5 分钟边界
 static unsigned sequence;     // 当前会话内的分片序号
@@ -119,12 +120,13 @@ static bool finish_session(void) {
     char suffix[48];
     snprintf(suffix, sizeof(suffix), "finish/%u/%u", plan.count, plan.frames);
 
-    for (unsigned attempt = 0; attempt <= UPLOAD_RETRY_ATTEMPTS; ++attempt) {
+    for (unsigned attempt = 0; ; ++attempt) {
         if (attempt > 0) {
-            unsigned wait = RETRY_BACKOFF_MS[attempt - 1];
+            retry_plan_t plan = retry_plan(RETRY_STAGE_FINISH, RETRY_ERR_IO, attempt - 1);
+            if (!plan.retry) break;
             ESP_LOGW(TAG, "RETRY slice=%u attempt=%u backoff_ms=%u stage=finish",
-                     sequence, attempt, wait);
-            vTaskDelay(pdMS_TO_TICKS(wait));
+                     sequence, attempt, plan.backoff_ms);
+            vTaskDelay(pdMS_TO_TICKS(plan.backoff_ms));
         }
         esp_http_client_handle_t client = make_client();
         if (!client) continue;
@@ -172,6 +174,10 @@ static void upload_session(void) {
             if (!finish_session()) {
                 atomic_fetch_add(&probe_session.session_aborts, 1);
                 ESP_LOGW(TAG, "SESSION_ABORT reason=boundary_finish_failed");
+                retry_giveup_t giveup = retry_giveup(
+                    RETRY_STAGE_FINISH, RETRY_ERR_IO, probe_session.continuous, true,
+                    false, true);
+                if (giveup != RETRY_GIVEUP_ABORT_CONTINUE) break;
             }
             probe_rotate_session("boundary");
             start_new_session();
@@ -189,12 +195,13 @@ static void upload_session(void) {
         // 连接阶段重试：此时还没有消费任何帧，重试不会丢音频。
         esp_http_client_handle_t client = NULL;
         bool opened = false;
-        for (unsigned attempt = 0; attempt <= UPLOAD_RETRY_ATTEMPTS && !opened; ++attempt) {
+        for (unsigned attempt = 0; ; ++attempt) {
             if (attempt > 0) {
-                unsigned wait = RETRY_BACKOFF_MS[attempt - 1];
+                retry_plan_t plan = retry_plan(RETRY_STAGE_OPEN, RETRY_ERR_IO, attempt - 1);
+                if (!plan.retry) break;
                 ESP_LOGW(TAG, "RETRY slice=%u attempt=%u backoff_ms=%u stage=open",
-                         sequence, attempt, wait);
-                vTaskDelay(pdMS_TO_TICKS(wait));
+                         sequence, attempt, plan.backoff_ms);
+                vTaskDelay(pdMS_TO_TICKS(plan.backoff_ms));
             }
             client = make_client();
             if (!client) continue;
@@ -203,29 +210,35 @@ static void upload_session(void) {
                 esp_http_client_cleanup(client);
                 client = NULL;
             }
+            if (opened) break;
         }
         if (!opened) {
-            // 普通录音保持改动前的失败语义；只有常开模式才“网络异常不终止采集”。
-            if (!probe_session.continuous) {
-                ESP_LOGE(TAG, "UPLOAD_FAIL reason=open_failed");
+            bool has_data = turn.used != 0 || sequence != 0;
+            retry_giveup_t giveup = retry_giveup(
+                RETRY_STAGE_OPEN, RETRY_ERR_IO, probe_session.continuous, has_data,
+                atomic_load(&probe_session.capture_done), false);
+            if (giveup == RETRY_GIVEUP_FAIL_CAPTURE) {
+                // 普通录音保持改动前的失败语义；常开且采集已停、无数据时才放弃采集。
+                if (probe_session.continuous && !has_data)
+                    ESP_LOGE(TAG, "UPLOAD_GIVE_UP reason=open_failed");
+                else
+                    ESP_LOGE(TAG, "UPLOAD_FAIL reason=open_failed");
                 probe_fail(PROBE_HTTP);
                 break;
             }
-            // 常开模式：采集继续；缓冲满了由采集侧丢最旧帧并计数。
-            if (turn.used || sequence) {
+            if (giveup == RETRY_GIVEUP_ABORT_CONTINUE) {
                 abort_session("open_failed", 0);
-                if (atomic_load(&probe_session.capture_done)) break;  // 采集已停，别再无限重试
-            } else if (atomic_load(&probe_session.capture_done)) {
-                ESP_LOGE(TAG, "UPLOAD_GIVE_UP reason=open_failed");
-                probe_fail(PROBE_HTTP);
-                break;
-            } else {
+                if (atomic_load(&probe_session.capture_done)) break;
+                continue;
+            }
+            if (giveup == RETRY_GIVEUP_WAIT) {
                 ESP_LOGW(TAG, "UPLOAD_WAIT reason=open_failed ring=%u overwrites=%u",
                          (unsigned)probe_ring_count(),
                          (unsigned)atomic_load(&probe_session.ring_overwrites));
                 vTaskDelay(pdMS_TO_TICKS(500));  // 避免断网空转刷屏
+                continue;
             }
-            continue;
+            break;  // END_SESSION：开片路径不应出现
         }
 
         unsigned in_slice = 0;
@@ -254,7 +267,10 @@ static void upload_session(void) {
             esp_http_client_cleanup(client);
             // 10 s 片 = 320 KB，40 KB 缓冲无法重放，只能放弃这一片和整个会话。
             ESP_LOGE(TAG, "SLICE_LOST slice=%u sent=%u reason=write", sequence, in_slice);
-            if (!probe_session.continuous) {
+            retry_giveup_t giveup = retry_giveup(
+                RETRY_STAGE_OPEN, RETRY_ERR_NOREPLAY, probe_session.continuous, true,
+                atomic_load(&probe_session.capture_done), false);
+            if (giveup == RETRY_GIVEUP_FAIL_CAPTURE) {
                 probe_fail(PROBE_HTTP);
                 break;
             }
@@ -275,7 +291,10 @@ static void upload_session(void) {
         esp_http_client_cleanup(client);
         if (!acked) {
             ESP_LOGE(TAG, "SLICE_LOST slice=%u sent=%u reason=no_204", sequence, in_slice);
-            if (!probe_session.continuous) {
+            retry_giveup_t giveup = retry_giveup(
+                RETRY_STAGE_OPEN, RETRY_ERR_NOREPLAY, probe_session.continuous, true,
+                atomic_load(&probe_session.capture_done), false);
+            if (giveup == RETRY_GIVEUP_FAIL_CAPTURE) {
                 probe_fail(PROBE_HTTP);
                 break;
             }
