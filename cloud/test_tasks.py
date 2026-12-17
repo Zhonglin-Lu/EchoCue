@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -142,6 +143,53 @@ class TestTaskIdentity(TaskTestCase):
         repeat = dict(task, id=tasks.new_task_id())  # 同一 owner 的同一句再来一遍
         self.assertEqual(store.append(self.data, DEVICE, [repeat]), [])
         self.assertEqual(len(self.todos()), 1)
+
+
+class TestCrossSessionDedupe(TaskTestCase):
+    def test_same_content_across_sessions_is_stored_once_for_all_types(self):
+        cases = [
+            ("todo", "我周三交初稿"),
+            ("key_point", "同学们注意一下，期末必考动态规划。"),
+            ("idea", "我有个想法，可以试试用缓存。"),
+            ("commitment", "我答应帮你带书。"),
+        ]
+        for kind, text in cases:
+            with self.subTest(kind=kind):
+                _, first = self.record(text, "a" * 24)
+                self.assertEqual(len(first), 1)
+                self.assertEqual(first[0]["type"], kind)
+                _, again = self.record(text, "b" * 24)
+                self.assertEqual(again, [])
+                self.assertEqual(
+                    len([m for m in store.load(self.data, DEVICE)["memories"]
+                         if m["content"] == text]), 1)
+
+    def test_different_content_is_not_merged(self):
+        _, first = self.record("同学们注意一下，期末必考动态规划。", "a" * 24)
+        _, second = self.record("同学们注意一下，期末必考贪心算法。", "b" * 24)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(len(store.load(self.data, DEVICE)["memories"]), 2)
+
+    def test_duplicate_outside_time_window_is_allowed(self):
+        _, first = self.record("我有个想法，可以试试用缓存。", "a" * 24)
+        item = first[0]
+        repeat = dict(item, id="m_outside_window")
+        future = item["created"] + store.DEDUPE_WINDOW_SECONDS + 1
+        added = store.append(self.data, DEVICE, [repeat], now=future)
+        self.assertEqual(len(added), 1)
+        self.assertEqual(len(store.load(self.data, DEVICE)["memories"]), 2)
+
+    def test_rescheduled_task_is_not_misjudged_as_duplicate(self):
+        self.make_draft()
+        self.reschedule("初稿改到周五晚八点", "f" * 24)
+        current = self.todos()[0]
+        same_new_due = dict(current, id=tasks.new_task_id())
+        self.assertEqual(store.append(self.data, DEVICE, [same_new_due]), [])
+        # 旧 due 不再匹配改期后的任务；按“任务类加 due”的键，它是一条独立记录。
+        old_due = dict(current, id=tasks.new_task_id(), due="周三",
+                       due_at="2026-12-09T09:00:00")
+        self.assertEqual(len(store.append(self.data, DEVICE, [old_due])), 1)
 
 
 class TestRescheduleSemantics(TaskTestCase):

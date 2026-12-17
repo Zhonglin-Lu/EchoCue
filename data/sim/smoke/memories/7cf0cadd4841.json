@@ -1,18 +1,18 @@
 {
-  "device": "a30c7484a21d",
-  "updated": 1797517050.1923263,
+  "device": "7cf0cadd4841",
+  "updated": 1797517459.7171454,
   "memories": [
     {
-      "id": "t_b6c18b62853a",
+      "id": "t_41317dfcf0a3",
       "type": "todo",
       "content": "交物理作业",
       "due": "今天",
-      "due_at": "2026-12-17T22:12:30",
+      "due_at": "2026-12-17T22:19:19",
       "due_version": 1,
       "reminder": {
-        "state": "armed",
+        "state": "fired",
         "version": 1,
-        "fired_at": null
+        "fired_at": 1797517459.71561
       },
       "people": [],
       "owner": "self",
@@ -24,7 +24,7 @@
       },
       "confidence": 0.8,
       "status": "pending",
-      "created": 1797517050.1921883
+      "created": 1797517459.51391
     }
   ]
 }

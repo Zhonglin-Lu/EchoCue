@@ -9,6 +9,10 @@ TYPES = ("todo", "key_point", "idea", "commitment")
 STATUSES = ("pending", "confirmed", "done", "dismissed")
 # 未完成状态：只有这些任务参与判重、才是改期候选、才会到点提醒
 ACTIVE_STATUSES = ("pending", "confirmed")
+# 跨会话判重时间窗：默认 7 天。这是待产品确认的参数，不属于阶段 0 验收标准；
+# 调大/调小只影响“同一句话多久内算重复”，不改变协议字段。
+DEDUPE_WINDOW_DAYS = 7
+DEDUPE_WINDOW_SECONDS = DEDUPE_WINDOW_DAYS * 24 * 60 * 60
 
 
 def _path(root, device):
@@ -22,15 +26,17 @@ def normalize(text):
 
 
 def dedupe_key(device, item):
-    """任务判重键：设备 + 归一化内容 + 截止时间（优先用解析后的绝对时间）+ 归属人。
+    """四类记忆的统一判重键：设备 + 类型 + 归一化内容 + owner（任务类再加 due）。
 
-    归属人（owner）参与判重：同一件事分给不同的人做是两条不同的任务，
-    「这个交给李明」与「我来做」即使内容与截止时间相同也不会被判成重复而吞掉。
-    缺省 owner 按 self 处理，老数据里没有 owner 字段的记录仍与 self 等价。
+    非任务类型只按内容 + owner，不因 session 或 id 不同而重复落库；
+    todo 额外带截止时间，改期后 due 变化自然成为新键，不会被旧 due 误判。
     """
-    due = item.get("due_at") or normalize(item.get("due"))
-    owner = normalize(item.get("owner") or "self")
-    return f"{device}|{normalize(item.get('content'))}|{due}|{owner}"
+    kind = item.get("type") or "todo"  # 兼容旧测试/旧数据里没有 type 的调用
+    parts = [device, kind, normalize(item.get("content")),
+             normalize(item.get("owner") or "self")]
+    if kind == "todo":
+        parts.append(str(item.get("due_at") or normalize(item.get("due"))))
+    return "|".join(parts)
 
 
 def load(root, device):
@@ -50,24 +56,36 @@ def save(root, device, data):
     pending.replace(path)
 
 
-def append(root, device, items):
+def append(root, device, items, now=None):
     """Add items and return the ones that were not already stored.
 
-    待办（todo）除了按 id 去重，还按「设备 + 归一化内容 + 截止时间 + 归属人」判重：
-    同一句重复录音即使换了一个 session 也不会产生第二条任务；
-    内容与截止时间相同但分给不同的人做（owner 不同）则是两条任务，都保留。
-    判重只在未完成（pending / confirmed）的待办之间进行：已完成或已放弃的任务不挡路，
-    隔一段时间再说同一句话会新建一条任务。
+    四类记忆统一按 dedupe_key 判重：同一内容 + owner 在时间窗内只保留一条；
+    todo 另外看 due，改期后旧 due 不会挡住新 due。todo 仍只在未完成状态之间判重，
+    已完成/已放弃的任务不挡新任务；非任务记录在时间窗内按内容 + owner 判重。
+
+    now 仅用于测试时间窗；生产调用省略时取当前时间。
     """
     data = load(root, device)
+    moment = time.time() if now is None else float(now)
+    window_start = moment - DEDUPE_WINDOW_SECONDS
     known = {memory["id"] for memory in data["memories"]}
-    keys = {dedupe_key(device, memory) for memory in data["memories"]
-            if memory.get("type") == "todo" and memory.get("status") in ACTIVE_STATUSES}
+    keys = set()
+    for memory in data["memories"]:
+        kind = memory.get("type")
+        if kind not in TYPES:
+            continue
+        if kind == "todo" and memory.get("status") not in ACTIVE_STATUSES:
+            continue
+        created = memory.get("created")
+        if created is not None and created < window_start:
+            continue  # 时间窗外允许重复
+        keys.add(dedupe_key(device, memory))
     added = []
     for item in items:
         if item["id"] in known:
             continue
-        if item.get("type") == "todo":
+        kind = item.get("type")
+        if kind in TYPES:
             key = dedupe_key(device, item)
             if key in keys:
                 continue
