@@ -1,13 +1,13 @@
 {
-  "device": "dc2afb5e5078",
-  "updated": 1797522553.3098226,
+  "device": "23d4c8ce33c4",
+  "updated": 1797523304.713095,
   "memories": [
     {
-      "id": "t_32de8eb5da6e",
+      "id": "t_e320d50cf6a8",
       "type": "todo",
       "content": "交物理作业",
       "due": "今天",
-      "due_at": "2026-12-17T23:44:13",
+      "due_at": "2026-12-17T23:56:44",
       "due_version": 1,
       "reminder": {
         "state": "armed",
@@ -24,7 +24,7 @@
       },
       "confidence": 0.8,
       "status": "pending",
-      "created": 1797522553.309688
+      "created": 1797523304.712938
     }
   ]
 }
