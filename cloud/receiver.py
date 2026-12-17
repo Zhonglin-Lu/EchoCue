@@ -387,6 +387,9 @@ def task_model():
 
 class AudioServer(ThreadingHTTPServer):
     daemon_threads = True
+    # 默认 listen backlog 只有 5；设备一多（10 台同时上传 + 轮询）会出现 SYN 重试，
+    # 表现为 poll 延迟整 1 秒。128 够覆盖几十台设备的瞬时并发。
+    request_queue_size = 128
     # 用 __new__ 构造的测试替身不会走 __init__；这些默认值让它们也能调用 check_disk。
     min_free_bytes = MIN_FREE_BYTES
     _started_at = None
