@@ -1,0 +1,15 @@
+{
+  "device": "d8692231d894",
+  "session": "4bb57c6ef2a7d6a2e84af3f5",
+  "wav": "4bb57c6ef2a7d6a2e84af3f5.wav",
+  "frames": 500,
+  "seconds": 10.0,
+  "slices": 1,
+  "status": "done",
+  "attempts": 0,
+  "created": 1797521609.1756325,
+  "started": 1797521610.052855,
+  "retries": 0,
+  "audio_sha256": "4ec541dcb3d58d23e029dfb0611a20184e5e9a2ebc99064c16ae4e6b5c305935",
+  "finished": 1797521610.05465
+}
