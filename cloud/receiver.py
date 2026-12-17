@@ -116,6 +116,18 @@ slice / finish / poll 各自一个内存令牌桶，按设备 id 隔离，互不
 默认值见 cloud/ratelimit.py，均可用 ECHOCUE_RL_<桶>_RATE / _BURST 覆盖；
 设备空闲 10 分钟后桶自动回收。默认值按 32 KB/s 实时留了约 20 倍余量，
 正常上传一个会话不会触发限流。
+
+================== 7) 设备凭据（默认关闭） ==================
+默认 ECHOCUE_AUTH_MODE=shared、ECHOCUE_REQUIRE_SIGNATURE=0，行为与升级前完全一致：
+X-Device-Key 必须等于 receiver.key，未签名请求照常放行。
+  * ECHOCUE_AUTH_MODE=device：按 <output>/devices.json 校验逐设备密钥，
+    未登记或 enabled=false 的设备返回 403；共享密钥不再能访问设备接口。
+    用 python3 auth.py --data <output> --add-device <12 位设备 id> 登记并打印密钥。
+  * ECHOCUE_REQUIRE_SIGNATURE=1：所有设备请求必须带 X-Device-Timestamp 与
+    X-Device-Signature，否则 401 并返回错误码（auth.signature_required /
+    auth.bad_timestamp / auth.stale_timestamp / auth.bad_signature / auth.replay）。
+    待签字符串与 HMAC key 见 cloud/auth.py 顶部说明。
+事件接口 /v1/events 始终只用共享密钥，不随设备模式变化。
 """
 
 import argparse
@@ -135,6 +147,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import auth
 import ratelimit
 
 RATE = 16000
@@ -351,6 +364,7 @@ class AudioServer(ThreadingHTTPServer):
     session_locks = weakref.WeakValueDictionary()
     poll_seen = {}
     limiter = None          # 测试替身默认不限流；真实实例在 __init__ 里创建
+    credentials = None      # 测试替身默认回退到老的共享密钥校验；真实实例在 __init__ 里创建
 
     def __init__(self, address, output, key, min_free_bytes=None):
         self.output = Path(output)
@@ -366,6 +380,7 @@ class AudioServer(ThreadingHTTPServer):
         self.min_free_bytes = (min_free_bytes_from_env() if min_free_bytes is None
                                else int(min_free_bytes))
         self.limiter = ratelimit.Limiter(ratelimit.limits_from_env())
+        self.credentials = auth.credentials_from_env(self.key, self.output)
         self._started_at = time.monotonic()
         self._disk_state = None
         self.check_disk()         # 启动时打一次水位日志；低水位不阻止启动
@@ -1080,16 +1095,47 @@ class AudioHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         return False
 
-    def authorized(self):
-        """共享密钥校验：受控测试期只有这一把全设备共享密钥，逐设备认证尚未落实。"""
+    def authorized(self, device=None):
+        """凭据校验：默认共享密钥；ECHOCUE_AUTH_MODE=device 时按设备密钥。
+
+        测试替身（__new__ 构造）没有 credentials，保持升级前的共享密钥行为。
+        """
+        credentials = getattr(self.server, "credentials", None)
+        key = self.headers.get("X-Device-Key", "")
+        if credentials is None:
+            if not KEY.fullmatch(key) or not compare_digest(key, self.server.key):
+                self.reply(403)
+                return False
+            return True
+        if not credentials.verify_key(device, key):
+            self.reply(403)
+            return False
+        return True
+
+    def authorized_shared(self):
+        """事件接口固定用共享密钥（面向 Agent Team，不随设备模式变化）。"""
         key = self.headers.get("X-Device-Key", "")
         if not KEY.fullmatch(key) or not compare_digest(key, self.server.key):
             self.reply(403)
             return False
         return True
 
-    def read_json(self):
-        """读并解析动作请求体：限长 MAX_ACTION_BYTES，不接受 chunked。"""
+    def verify_request_signature(self, device, method, path, body):
+        """可选签名校验；开启后失败回 401 + 明确错误码。"""
+        credentials = getattr(self.server, "credentials", None)
+        if credentials is None or not credentials.require_signature:
+            return True
+        ok, code = credentials.verify_signature(
+            device, method, path, body,
+            self.headers.get("X-Device-Timestamp", ""),
+            self.headers.get("X-Device-Signature", ""))
+        if ok:
+            return True
+        self.reply_json(401, {"error": "signature verification failed", "code": code})
+        return False
+
+    def read_body(self):
+        """读动作请求体原始字节：限长 MAX_ACTION_BYTES，不接受 chunked。"""
         length = (self.headers.get("Content-Length") or "").strip()
         if self.headers.get("Transfer-Encoding") is not None:
             raise ValueError("chunked body is not supported")
@@ -1098,17 +1144,20 @@ class AudioHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(length))
         if len(raw) != int(length):
             raise ValueError("truncated request body")
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except ValueError as error:
-            raise ValueError(f"invalid JSON body: {error}") from error
+        return raw
 
-    def handle_action(self, device):
+    def handle_action(self, device, path):
         try:
-            body = self.read_json()
+            raw = self.read_body()
         except ValueError as error:
             self.close_connection = True  # 请求体没读完整，直接断开，避免连接错位
             return 400, {"error": str(error)}
+        if not self.verify_request_signature(device, "POST", path, raw):
+            return None, None  # 401 已在上面回复
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError as error:
+            return 400, {"error": f"invalid JSON body: {error}"}
         try:
             return self.server.act(device, body)
         except OSError as error:
@@ -1143,21 +1192,28 @@ class AudioHandler(BaseHTTPRequestHandler):
         if parts.path == "/healthz":
             self.reply_json(200, self.server.health())
             return
-        if not self.authorized():
-            return
         if parts.path == EVENTS_PATH:
+            if not self.authorized_shared():
+                return
             status, payload = self.handle_events(parts.query)
             self.reply_json(status, payload)
             return
         route = DEVICE_ROUTE.fullmatch(parts.path)
         if not route or route.group(2) != "poll":
+            if not self.authorized():
+                return
             self.reply(404)
             return
-        if not self.limit(route.group(1), "poll"):
+        device = route.group(1)
+        if not self.authorized(device):
+            return
+        if not self.verify_request_signature(device, "GET", parts.path, b""):
+            return
+        if not self.limit(device, "poll"):
             return
         try:
             self.server.deliver_poll(
-                route.group(1), lambda payload: self.reply_json(200, payload))
+                device, lambda payload: self.reply_json(200, payload))
         except OSError as error:
             self.log_error("storage error: %s", error)
             self.reply_json(500, {"error": "storage error"})
@@ -1178,21 +1234,28 @@ class AudioHandler(BaseHTTPRequestHandler):
         return 200, events.read(self.server.output, cursor=cursor, limit=limit)
 
     def do_POST(self):
-        if not self.authorized():
-            return
-        route = DEVICE_ROUTE.fullmatch(self.path)
+        path = urlsplit(self.path).path
+        route = DEVICE_ROUTE.fullmatch(path)
         if route:
+            device = route.group(1)
+            if not self.authorized(device):
+                return
             if route.group(2) != "action":
                 self.reply(404)
                 return
-            status, payload = self.handle_action(route.group(1))
-            self.reply_json(status, payload)
+            status, payload = self.handle_action(device, path)
+            if status is not None:
+                self.reply_json(status, payload)
             return
-        match = PREFIX.fullmatch(self.path)
+        match = PREFIX.fullmatch(path)
         if not match:
+            if not self.authorized():
+                return
             self.reply(404)
             return
         device, session_id, seq, count, frames = match.groups()
+        if not self.authorized(device):
+            return
         session = self.server.output / device / session_id
         try:
             if seq is not None:
@@ -1201,11 +1264,16 @@ class AudioHandler(BaseHTTPRequestHandler):
                 if int(seq) >= MAX_SLICES:
                     self.reply(400)
                     return
-                self.reply(self.server.save_slice(session, int(seq), self.read_slice()))
+                body = self.read_slice()
+                if not self.verify_request_signature(device, "POST", path, body):
+                    return
+                self.reply(self.server.save_slice(session, int(seq), body))
             elif self.headers.get("Content-Length") != "0" or self.headers.get("Transfer-Encoding") is not None:
                 self.reply(400)
             else:
                 if not self.limit(device, "finish"):
+                    return
+                if not self.verify_request_signature(device, "POST", path, b""):
                     return
                 status, payload = self.server.finish(session, int(count), int(frames))
                 if payload is None:

@@ -10,6 +10,7 @@ firmware/managed_components/
 secrets/
 *.key
 cloud/devices.json
+devices.json
 
 # 运行数据
 cloud/data/
