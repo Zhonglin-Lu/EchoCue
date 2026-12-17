@@ -352,12 +352,16 @@ def check_nginx(results, deploy_dir, port):
         return
     text = "\n".join(path.read_text(encoding="utf-8") for path in templates)
     blocks = nginx_locations(text)
-    for prefix, label in (("/v1/audio/", "音频"), ("/v1/device/", "轮询/动作")):
+    for prefix, label, required in (("/v1/audio/", "音频", True),
+                                    ("/v1/device/", "轮询/动作", True),
+                                    ("/v1/events", "事件拉取", False)):
         block = next((body for path, body in blocks.items()
                       if path.startswith(prefix.rstrip("/"))), None)
         if block is None:
-            add(results, f"nginx.location{prefix}", FAIL, f"缺少 {prefix} location",
-                f"{label}请求会落到默认路由，可能 404 或超时")
+            add(results, f"nginx.location{prefix}",
+                FAIL if required else WARN, f"缺少 {prefix} location",
+                f"{label}请求会落到默认路由，可能 404 或超时"
+                + ("；仅本机消费事件时可忽略" if not required else ""))
             continue
         ports = LOCATION_PORT.findall(block)
         if ports and ports[0] != str(port):
@@ -381,17 +385,14 @@ def check_nginx(results, deploy_dir, port):
                 add(results, "nginx.audio.body", PASS if value >= MIN_CLIENT_BODY else WARN,
                     f"client_max_body_size {size.group(0).split()[-1]}",
                     "" if value >= MIN_CLIENT_BODY else "单请求至少留 64 KB 余量")
-            read_timeout = re.search(r"proxy_read_timeout\s+(\d+)s", block)
-            if read_timeout and int(read_timeout.group(1)) < 20:
-                add(results, "nginx.audio.timeout", FAIL,
-                    f"proxy_read_timeout {read_timeout.group(1)}s < receiver 20s 分片 deadline",
-                    "至少 35s，否则长会话会被 nginx 先断开")
-            elif read_timeout:
-                add(results, "nginx.audio.timeout", PASS,
-                    f"proxy_read_timeout {read_timeout.group(1)}s")
-    if not any(path.startswith("/v1/events") for path in blocks):
-        add(results, "nginx.events", WARN, "模板未覆盖 /v1/events",
-            "Agent Team 跨机拉取事件时需要单独 location（同样带共享密钥）")
+        read_timeout = re.search(r"proxy_read_timeout\s+(\d+)s", block)
+        timeout_id = "nginx.audio.timeout" if prefix == "/v1/audio/" else f"nginx{prefix}.timeout"
+        if read_timeout and int(read_timeout.group(1)) < 20:
+            add(results, timeout_id, FAIL,
+                f"proxy_read_timeout {read_timeout.group(1)}s < receiver 20s 分片 deadline",
+                "至少 35s，否则长会话会被 nginx 先断开")
+        elif read_timeout:
+            add(results, timeout_id, PASS, f"proxy_read_timeout {read_timeout.group(1)}s")
 
 
 # ---------------------------------------------------------------- TLS

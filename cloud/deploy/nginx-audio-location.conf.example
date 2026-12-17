@@ -26,3 +26,18 @@ location ^~ /v1/device/ {
     proxy_send_timeout 35s;
     proxy_pass http://127.0.0.1:18766;
 }
+
+# 事件拉取：GET /v1/events?cursor=N&limit=M，只读、at-least-once，供 Agent Team 消费。
+# receiver 侧单次最多返回 200 条（limit 上限），响应体是 JSON 数组包装，
+# 默认 8k 请求体只用于承载查询串与头部；idle 连接由设备/消费端控制，
+# proxy_read_timeout 与上面两个 location 对齐，避免分页拉取时被提前断开。
+location ^~ /v1/events {
+    client_max_body_size 8k;
+    client_body_timeout 5s;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 35s;
+    proxy_send_timeout 35s;
+    proxy_pass http://127.0.0.1:18766;
+}
+
